@@ -221,6 +221,8 @@ fun SettingsPage(
     preview: PagePreview? = PagePreview(PreviewKind.Home),
     section: Section? = null,
     backdrop: WallpaperSpec? = null,
+    /** A page's own preview, pinned at the top instead of the usual one (the island's). */
+    pinned: (@Composable () -> Unit)? = null,
     content: LazyListScope.() -> Unit,
 ) {
     var full by rememberSaveable { mutableStateOf(false) }
@@ -232,15 +234,19 @@ fun SettingsPage(
             if (preview != null) {
                 Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
                 PreviewFrame(preview, state, apps, tryingOn = backdrop != null, onOpen = { full = true }, modifier = Modifier.fillMaxWidth())
+            } else if (pinned != null) {
+                Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
+                pinned()
             }
+            val top = preview != null || pinned != null
             Surface(
                 modifier = Modifier.fillMaxSize(),
                 color = MaterialTheme.colorScheme.surface,
-                shape = if (preview != null) RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp) else RoundedCornerShape(0.dp),
+                shape = if (top) RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp) else RoundedCornerShape(0.dp),
             ) {
                 Column(
                     Modifier.windowInsetsPadding(
-                        if (preview != null) WindowInsets.navigationBars.union(WindowInsets.ime) else WindowInsets.statusBars.union(WindowInsets.navigationBars).union(WindowInsets.ime),
+                        if (top) WindowInsets.navigationBars.union(WindowInsets.ime) else WindowInsets.statusBars.union(WindowInsets.navigationBars).union(WindowInsets.ime),
                     ),
                 ) {
                     Row(Modifier.padding(start = 12.dp, end = 16.dp, top = 14.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {

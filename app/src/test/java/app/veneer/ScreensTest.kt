@@ -592,15 +592,22 @@ class ScreensTest {
             compose.onNodeWithText("Island").performClick()
             compose.waitForIdle()
             compose.onNodeWithTag("islandPreview").assertExists()
-            for ((chip, name) in listOf("Resting" to "idle", "Charging" to "charging", "Music" to "music", "Music, open" to "music-open", "Notification" to "notification")) {
-                compose.onAllNodesWithText(chip).onFirst().performClick()
+            for ((chip, name) in listOf(
+                "Resting" to "idle", "Charging" to "charging", "Music" to "music", "Music, open" to "music-open",
+                "Notification" to "notification", "Call" to "call", "Timer" to "timer",
+            )) {
+                compose.onAllNodesWithText(chip).onFirst().performScrollTo().performClick()
                 compose.waitForIdle()
                 shot("island-$name", null)
             }
             compose.onNodeWithText("Show the island").performClick()
             compose.waitForIdle()
             assertTrue(app.store.current.island.enabled)
-            compose.onNodeWithText("Let Veneer draw over the status bar").assertExists()
+            // Without "Appear on top" it says so, with the button that fixes it, instead of pretending to run.
+            compose.onNodeWithTag("warningOverlay").assertExists()
+            compose.onNodeWithText("Veneer can't show the island yet").assertExists()
+            compose.onNodeWithTag("statusPanel").assertExists()
+            shot("island-settings-status", null)
         }
     }
 

@@ -19,38 +19,77 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Notification access powers two things: dots on app icons and the music widget (Android only
- * shares media sessions with apps that have notification access). Nothing is stored or sent anywhere.
+ * Notification access powers the dots on app icons, the music widget (Android only shares media
+ * sessions with apps that have notification access) and the island. Nothing is stored or sent
+ * anywhere, apart from the app name and time of the last notification for the island's Status panel.
  */
 class NotificationDotsService : NotificationListenerService() {
 
     override fun onListenerConnected() {
+        instance = this
         connected.value = true
         recount()
+        IslandRunner.start(veneer)
+        // Calls and timers that were already going when Veneer connected.
+        runCatching { activeNotifications?.forEach { track(it) } }
     }
 
     override fun onListenerDisconnected() {
+        instance = null
         connected.value = false
         _counts.value = emptyMap()
+        IslandOngoing.clear()
+        // Android normally connects again by itself, but not always after an update; ask it to.
+        rebind(this)
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         recount()
-        if (sbn != null) runCatching { announce(sbn) }
+        if (sbn == null) return
+        if (sbn.packageName != packageName || sbn.tag == TEST_TAG) {
+            runCatching { IslandStatus.notificationReceived(this, label(sbn.packageName)) }
+        }
+        runCatching { track(sbn) }
+        runCatching { announce(sbn) }
     }
 
     private val lastAnnounced = HashMap<String, Long>()
+
+    private fun label(pkg: String): String =
+        runCatching { packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString() }.getOrDefault(pkg)
+
+    private fun icon(pkg: String) = runCatching { packageManager.getApplicationIcon(pkg).toBitmap(96, 96) }.getOrNull()
+
+    /** Keeps calls, timers and ringing alarms on the island for as long as their notification is there. */
+    private fun track(sbn: StatusBarNotification) {
+        val island = veneer.store.current.island
+        val n = sbn.notification
+        val app = label(sbn.packageName)
+        val item = when {
+            n.category == Notification.CATEGORY_CALL -> if (island.calls) IslandNotifications.call(sbn.key, app, n, icon(sbn.packageName)) else null
+            else -> if (island.alarms) IslandNotifications.timer(sbn.key, app, n) ?: IslandNotifications.alarm(sbn.key, app, n) else null
+        }
+        if (item != null) IslandOngoing.put(item) else IslandOngoing.remove(sbn.key)
+    }
 
     /** Shows a new notification in the island, if the island is on and the notification is worth a pop-up. */
     private fun announce(sbn: StatusBarNotification) {
         val island = veneer.store.current.island
         if (!island.enabled || !island.notifications) return
         val n = sbn.notification
-        if (sbn.packageName == packageName || sbn.isOngoing || n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
-        if (n.category in setOf(Notification.CATEGORY_TRANSPORT, Notification.CATEGORY_PROGRESS, Notification.CATEGORY_SERVICE, Notification.CATEGORY_SYSTEM)) return
+        val test = sbn.packageName == packageName && sbn.tag == TEST_TAG
+        if (sbn.packageName == packageName && !test) return
+        if (sbn.packageName in island.blockedApps) return
+        if (sbn.isOngoing || n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
+        // Calls and alarms have their own place on the island.
+        if (n.category in setOf(
+                Notification.CATEGORY_CALL, Notification.CATEGORY_ALARM, Notification.CATEGORY_TRANSPORT,
+                Notification.CATEGORY_PROGRESS, Notification.CATEGORY_SERVICE, Notification.CATEGORY_SYSTEM,
+            )
+        ) return
         // Quiet notifications, and ones blocked by Do Not Disturb, stay quiet here too.
         val ranking = Ranking()
-        if (currentRanking?.getRanking(sbn.key, ranking) == true) {
+        if (!test && currentRanking?.getRanking(sbn.key, ranking) == true) {
             if (ranking.importance < NotificationManager.IMPORTANCE_DEFAULT || !ranking.matchesInterruptionFilter()) return
         }
         // Android posts a notification again every time it updates; only new ones pop up.
@@ -61,21 +100,28 @@ class NotificationDotsService : NotificationListenerService() {
         lastAnnounced[sbn.key] = now
         if (lastAnnounced.size > 200) lastAnnounced.entries.removeAll { now - it.value > 60_000 }
 
-        val extras = n.extras
-        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
-        val text = (extras.getCharSequence(Notification.EXTRA_TEXT) ?: extras.getCharSequence(Notification.EXTRA_BIG_TEXT))?.toString().orEmpty()
+        val (title, text) = IslandNotifications.titleAndText(n)
         if (title.isBlank() && text.isBlank()) return
-        val label = runCatching { packageManager.getApplicationLabel(packageManager.getApplicationInfo(sbn.packageName, 0)).toString() }
-            .getOrDefault(sbn.packageName)
-        val icon = runCatching { packageManager.getApplicationIcon(sbn.packageName).toBitmap(96, 96) }.getOrNull()
+        val app = label(sbn.packageName)
         // On the lock screen, say only that something arrived.
         val locked = getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
+        val shownText = when {
+            locked -> ""
+            island.hideMessageText -> "New message"
+            else -> text
+        }
         IslandEvents.post(
-            IslandEvent.Notification(label, if (locked) "New notification" else title, if (locked) "" else text, icon, n.contentIntent),
+            IslandEvent.Notification(
+                app, if (locked) "New notification" else title, shownText, icon(sbn.packageName), n.contentIntent,
+                key = sbn.key, autoCancel = n.flags and Notification.FLAG_AUTO_CANCEL != 0,
+            ),
         )
     }
 
-    override fun onNotificationRemoved(sbn: StatusBarNotification?) = recount()
+    override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+        recount()
+        sbn?.let { IslandOngoing.remove(it.key) }
+    }
 
     override fun onNotificationRankingUpdate(rankingMap: RankingMap?) = recount()
 
@@ -98,16 +144,39 @@ class NotificationDotsService : NotificationListenerService() {
     }
 
     companion object {
+        /** Tag of the test notification sent from Customize → Island; it's the one notification of Veneer's own the island shows. */
+        const val TEST_TAG = "island-test"
+
+        @Volatile
+        private var instance: NotificationDotsService? = null
+
         private val _counts = MutableStateFlow<Map<String, Int>>(emptyMap())
 
         /** Notification counts keyed by "package#userSerial". */
         val counts: StateFlow<Map<String, Int>> = _counts.asStateFlow()
+
+        /** True once Android has actually connected Veneer to the notifications (onListenerConnected). */
         val connected = MutableStateFlow(false)
 
         fun component(context: Context) = ComponentName(context, NotificationDotsService::class.java)
 
         fun isAllowed(context: Context): Boolean =
             NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
+
+        /** Asks Android to connect Veneer to the notifications again. False when it can't be asked. */
+        fun rebind(context: Context): Boolean = Build.VERSION.SDK_INT >= 24 && runCatching {
+            requestRebind(component(context))
+        }.isSuccess
+
+        /** When access is on but Android hasn't connected Veneer, ask it to. */
+        fun rebindIfNeeded(context: Context) {
+            if (!connected.value && isAllowed(context)) rebind(context)
+        }
+
+        /** Clears a notification after the island opened it, the way tapping it in the shade would. */
+        fun cancel(key: String) {
+            runCatching { instance?.cancelNotification(key) }
+        }
 
         /** Opens the system page where the user can give Veneer notification access. */
         fun requestAccess(context: Context) {

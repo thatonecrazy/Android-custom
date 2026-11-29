@@ -1,50 +1,48 @@
 package app.veneer.system
 
-import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.widget.FrameLayout
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.launch
 import android.app.PendingIntent
 import android.graphics.Bitmap
-import android.graphics.PixelFormat
 import android.os.Build
-import android.view.Gravity
 import android.view.WindowManager
-import androidx.compose.ui.platform.ComposeView
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleRegistry
-import androidx.lifecycle.ViewModelStore
-import androidx.lifecycle.ViewModelStoreOwner
-import androidx.lifecycle.setViewTreeLifecycleOwner
-import androidx.lifecycle.setViewTreeViewModelStoreOwner
-import androidx.savedstate.SavedStateRegistry
-import androidx.savedstate.SavedStateRegistryController
-import androidx.savedstate.SavedStateRegistryOwner
-import androidx.savedstate.setViewTreeSavedStateRegistryOwner
-import app.veneer.data.IslandConfig
-import app.veneer.ui.island.IslandHost
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlin.math.roundToInt
 
 /** Things that make the island pop open for a few seconds. */
 sealed class IslandEvent {
     data class Charging(val percent: Int) : IslandEvent()
-    data class Notification(val app: String, val title: String, val text: String, val icon: Bitmap?, val open: PendingIntent?) : IslandEvent()
+    data class Notification(
+        val app: String,
+        val title: String,
+        val text: String,
+        val icon: Bitmap?,
+        val open: PendingIntent?,
+        /** The notification's key, so opening it can also clear it when it asks to be cleared. */
+        val key: String? = null,
+        val autoCancel: Boolean = false,
+    ) : IslandEvent()
 }
 
 /** Whether the quick actions drop-down is open. The island and its window both follow this. */
 object IslandPanel {
     val open = MutableStateFlow(false)
+    private val _outside = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
+    /** A tap somewhere off the island: whatever was expanded folds back. */
+    val outside: SharedFlow<Unit> = _outside.asSharedFlow()
 
     fun close() {
         open.value = false
+    }
+
+    fun tappedOutside() {
+        open.value = false
+        _outside.tryEmit(Unit)
     }
 }
 
@@ -66,6 +64,26 @@ internal fun islandWindowFlags(panelOpen: Boolean): Int {
 internal class IslandFrame(context: Context) : FrameLayout(context) {
     var onOutside: (() -> Unit)? = null
     var onBack: (() -> Unit)? = null
+
+    /** Told whether an app is full screen right now (the status bar hidden), for "Hide in full screen apps". */
+    var onFullScreen: ((Boolean) -> Unit)? = null
+
+    init {
+        // Never quite zero-sized, so the window keeps hearing about the status bar while the island is hidden.
+        minimumWidth = 1
+        minimumHeight = 1
+        if (Build.VERSION.SDK_INT >= 30) {
+            setOnApplyWindowInsetsListener { v, insets ->
+                onFullScreen?.invoke(!insets.isVisible(android.view.WindowInsets.Type.statusBars()))
+                v.onApplyWindowInsets(insets)
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            setOnSystemUiVisibilityChangeListener { flags ->
+                onFullScreen?.invoke(flags and android.view.View.SYSTEM_UI_FLAG_FULLSCREEN != 0)
+            }
+        }
+    }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         if (ev.actionMasked == MotionEvent.ACTION_OUTSIDE) {
@@ -89,117 +107,5 @@ object IslandEvents {
     val events: SharedFlow<IslandEvent> = _events.asSharedFlow()
     fun post(event: IslandEvent) {
         _events.tryEmit(event)
-    }
-}
-
-/**
- * The window the island lives in. It's an accessibility overlay because that's the only kind of
- * window Android lets an app put above the status bar. It wraps the island tightly, so taps
- * anywhere else go to whatever is underneath.
- */
-class IslandOverlay(private val service: AccessibilityService, private val scope: CoroutineScope) {
-    private val windows = service.getSystemService(WindowManager::class.java)
-    private var view: IslandFrame? = null
-    private var owner: OverlayOwner? = null
-    private var config: IslandConfig? = null
-    private var panelJob: Job? = null
-
-    fun show(next: IslandConfig) {
-        config = next
-        val current = view
-        if (current != null) {
-            runCatching { windows.updateViewLayout(current, params(next)) }
-            return
-        }
-        val o = OverlayOwner().also { it.start() }
-        val compose = ComposeView(service).apply {
-            setViewTreeLifecycleOwner(o)
-            setViewTreeSavedStateRegistryOwner(o)
-            setViewTreeViewModelStoreOwner(o)
-            setContent { IslandHost() }
-        }
-        val frame = IslandFrame(service).apply {
-            addView(compose)
-            // A tap anywhere else, or Back, closes the drop-down. The tap still reaches the app underneath.
-            onOutside = { IslandPanel.close() }
-            onBack = { IslandPanel.close() }
-        }
-        if (runCatching { windows.addView(frame, params(next)) }.isSuccess) {
-            view = frame
-            owner = o
-            panelJob = scope.launch {
-                IslandPanel.open.collect { refresh() }
-            }
-        } else {
-            o.stop()
-        }
-    }
-
-    /** Re-centers on the camera after the screen turns, and follows the drop-down opening and closing. */
-    fun refresh() {
-        config?.let { c -> view?.let { runCatching { windows.updateViewLayout(it, params(c)) } } }
-    }
-
-    fun hide() {
-        panelJob?.cancel()
-        panelJob = null
-        IslandPanel.close()
-        view?.let { runCatching { windows.removeView(it) } }
-        view = null
-        owner?.stop()
-        owner = null
-    }
-
-    private fun params(c: IslandConfig): WindowManager.LayoutParams {
-        val density = service.resources.displayMetrics.density
-        return WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            islandWindowFlags(IslandPanel.open.value),
-            PixelFormat.TRANSLUCENT,
-        ).apply {
-            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            x = (c.offsetXDp * density).roundToInt() + cameraShift()
-            y = (c.offsetYDp * density).roundToInt()
-            if (Build.VERSION.SDK_INT >= 30) {
-                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-            } else if (Build.VERSION.SDK_INT >= 28) {
-                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-            }
-            title = "Veneer island"
-        }
-    }
-
-    /** How far the front camera is from the middle of the screen, so the pill sits over it on any phone. */
-    private fun cameraShift(): Int {
-        if (Build.VERSION.SDK_INT < 30) return 0
-        return runCatching {
-            val metrics = windows.currentWindowMetrics
-            val top = metrics.windowInsets.displayCutout?.boundingRectTop
-            if (top == null || top.isEmpty) 0 else top.centerX() - metrics.bounds.width() / 2
-        }.getOrDefault(0)
-    }
-}
-
-/** Gives the overlay's Compose view the lifecycle an Activity normally provides. */
-private class OverlayOwner : SavedStateRegistryOwner, ViewModelStoreOwner {
-    private val registry = LifecycleRegistry(this)
-    private val saved = SavedStateRegistryController.create(this)
-    override val lifecycle: Lifecycle get() = registry
-    override val savedStateRegistry: SavedStateRegistry get() = saved.savedStateRegistry
-    override val viewModelStore = ViewModelStore()
-
-    fun start() {
-        saved.performAttach()
-        saved.performRestore(null)
-        registry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
-        registry.handleLifecycleEvent(Lifecycle.Event.ON_START)
-        registry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
-    }
-
-    fun stop() {
-        registry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
-        viewModelStore.clear()
     }
 }

@@ -15,6 +15,16 @@ import app.veneer.system.TileKind
 import app.veneer.system.TileOutcome
 import app.veneer.system.kind
 import kotlinx.coroutines.launch
+import app.veneer.system.SystemActions
+import app.veneer.system.Ongoing
+import app.veneer.system.IslandStatus
+import app.veneer.system.IslandRunner
+import app.veneer.system.IslandOngoing
+import app.veneer.system.IslandEdge
+import app.veneer.system.IslandButton
+import app.veneer.data.IslandAction
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.runtime.rememberUpdatedState
 import android.app.ActivityOptions
 import android.app.AlarmManager
 import android.app.PendingIntent
@@ -22,7 +32,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.res.Configuration
 import android.os.BatteryManager
 import android.os.Build
 import android.text.format.DateFormat
@@ -37,7 +46,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import app.veneer.system.IslandEvent
@@ -48,9 +56,32 @@ import app.veneer.veneer
 import kotlinx.coroutines.delay
 import java.util.Date
 
+/** A pop-up the island shows for a few seconds. */
+private sealed class Pop {
+    data class Charging(val percent: Int) : Pop()
+    data class Note(
+        val app: String,
+        val title: String,
+        val text: String,
+        val icon: ImageBitmap?,
+        val open: PendingIntent?,
+        val key: String?,
+        val autoCancel: Boolean,
+    ) : Pop()
+}
+
+/** "40 min" or "1 h 5 min" until the battery is full, when Android knows. */
+private fun fullIn(context: Context): String? {
+    if (Build.VERSION.SDK_INT < 28) return null
+    val ms = runCatching { context.getSystemService(BatteryManager::class.java)?.computeChargeTimeRemaining() }.getOrNull() ?: return null
+    if (ms <= 0) return null
+    val minutes = (ms / 60_000).coerceAtLeast(1)
+    return if (minutes >= 60) "${minutes / 60} h ${minutes % 60} min" else "$minutes min"
+}
+
 /**
- * The live island in its overlay window: picks what to show from charging, notifications and
- * music, runs the quick actions drop-down, and looks up lyrics when they're opened.
+ * The live island in its window: picks what to show from calls, alarms, notifications, charging,
+ * timers and music, runs the quick actions drop-down, and looks up lyrics when they're opened.
  */
 @Composable
 fun IslandHost() {
@@ -58,31 +89,49 @@ fun IslandHost() {
     val app = context.veneer
     val state by app.store.state.collectAsState()
     val config = state.island
+    val latestConfig by rememberUpdatedState(config)
     val accent = Color(config.accent ?: state.theme.accent)
     val font = remember(state.theme.fontId) { app.fonts.family(state.theme.fontId) }
-    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val layout by IslandRunner.layout.collectAsState()
+    val fullScreen by IslandRunner.fullScreen.collectAsState()
+    val sideways = layout.edge == IslandEdge.Left || layout.edge == IslandEdge.Right
     val reduceMotion = animationsOff()
     val scope = rememberCoroutineScope()
 
-    var pop by remember { mutableStateOf<IslandContent?>(null) }
+    var pop by remember { mutableStateOf<Pop?>(null) }
+    // Expanded by a long press (or a tap, if that's what it's set to); stays until tapped or tapped outside.
+    var expanded by remember { mutableStateOf(false) }
     var open by remember { mutableStateOf(false) }
-    val musicAllowed = remember(config.music) { config.music && NotificationDotsService.isAllowed(context) }
-    val nowPlaying by rememberNowPlaying(musicAllowed)
+    // Music needs notification access, and it can be granted while the island is already running.
+    val listening by NotificationDotsService.connected.collectAsState()
+    val nowPlaying by rememberNowPlaying(config.music && listening)
     val alarm by rememberNextAlarm(config.alarms)
+    val ongoingItems by IslandOngoing.items.collectAsState()
+    val ongoing = IslandOngoing.mostImportant(
+        ongoingItems.values.filter { if (it is Ongoing.Call) config.calls else config.alarms },
+    )
 
     LaunchedEffect(Unit) {
         IslandEvents.events.collect { e ->
             pop = when (e) {
-                is IslandEvent.Charging -> IslandContent.Charging(e.percent)
-                is IslandEvent.Notification -> IslandContent.Notification(e.app, e.title, e.text, e.icon?.asImageBitmap(), e.open)
+                is IslandEvent.Charging -> Pop.Charging(e.percent)
+                is IslandEvent.Notification -> Pop.Note(e.app, e.title, e.text, e.icon?.asImageBitmap(), e.open, e.key, e.autoCancel)
             }
+            expanded = false
             open = false
         }
     }
-    LaunchedEffect(pop) {
-        if (pop != null) {
-            delay(config.popSeconds.coerceIn(2, 15) * 1000L)
+    LaunchedEffect(pop, expanded) {
+        if (pop != null && !expanded) {
+            delay(latestConfig.popSeconds.coerceIn(2, 10) * 1000L)
             pop = null
+        }
+    }
+    // A tap anywhere else folds the island back to its pill.
+    LaunchedEffect(Unit) {
+        IslandPanel.outside.collect {
+            expanded = false
+            open = false
         }
     }
     // Plugging in pops the island open with the battery level.
@@ -136,11 +185,11 @@ fun IslandHost() {
         onDispose { quick.stop() }
     }
     val panelOpen by IslandPanel.open.collectAsState()
-    val panelShown = panelOpen && config.quickActions && !landscape
+    val panelShown = panelOpen && config.quickActions
     var panelState by remember { mutableStateOf(QuickPanelState(config.tiles, emptyMap(), 0.5f, false, 0.5f)) }
     var message by remember { mutableStateOf<PanelMessage?>(null) }
     fun read() = QuickPanelState(config.tiles, config.tiles.associateWith { quick.isOn(it) }, quick.brightness(), quick.autoBrightness(), quick.volume())
-    LaunchedEffect(config.quickActions, landscape) { if (!config.quickActions || landscape) IslandPanel.close() }
+    LaunchedEffect(config.quickActions) { if (!config.quickActions) IslandPanel.close() }
     LaunchedEffect(panelShown, config.tiles) {
         if (!panelShown) {
             message = null
@@ -190,9 +239,17 @@ fun IslandHost() {
         onClose = { IslandPanel.close() },
     )
 
+    fun buttons(list: List<IslandButton>) = list.map { b -> IslandButtonView(b.label) { send(context, b.intent) } }
+    val p = pop
     val content: IslandContent? = when {
-        landscape -> null // games and videos get the whole screen
-        pop != null -> pop
+        // Full screen apps keep the whole screen, if that's what you chose.
+        config.hideInFullScreen && fullScreen -> null
+        ongoing is Ongoing.Call && ongoing.incoming -> IslandContent.Call(ongoing.name, true, null, ongoing.icon?.asImageBitmap(), buttons(ongoing.buttons))
+        ongoing is Ongoing.Alarm -> IslandContent.Alarm(ongoing.title, ongoing.text, buttons(ongoing.buttons))
+        p is Pop.Note -> IslandContent.Notification(p.app, p.title, p.text, p.icon, p.open, expanded)
+        p is Pop.Charging -> IslandContent.Charging(p.percent, expanded, if (expanded) fullIn(context) else null)
+        ongoing is Ongoing.Call -> IslandContent.Call(ongoing.name, false, ongoing.since, ongoing.icon?.asImageBitmap(), buttons(ongoing.buttons), expanded)
+        ongoing is Ongoing.Timer -> IslandContent.Timer(ongoing.title, ongoing.endsAt, buttons(ongoing.buttons), expanded)
         music != null -> IslandContent.Music(
             music.title, music.artist, music.art, music.playing, open,
             MusicControls(
@@ -209,27 +266,78 @@ fun IslandHost() {
             // Lyrics are for music only; videos never get here.
             lyrics = if (lyricsAllowed(config.lyrics, music.kind)) LyricsView(lyricsOpen, lyricsState, positionMs) else null,
         )
+        // Always there: the resting pill over the camera.
         else -> IslandContent.Idle
+    }
+
+    // For the Status panel: the last time the island opened for something.
+    val shownFor = when (content) {
+        is IslandContent.Notification -> "Notification from ${content.app}"
+        is IslandContent.Charging -> "Charging"
+        is IslandContent.Music -> "Music"
+        is IslandContent.Call -> "Call"
+        is IslandContent.Timer -> "Timer"
+        is IslandContent.Alarm -> "Alarm"
+        IslandContent.Idle, null -> null
+    }
+    LaunchedEffect(shownFor, (p as? Pop.Note)?.key, (p as? Pop.Note)?.title) { shownFor?.let { IslandStatus.shown(context, it) } }
+
+    fun expand() {
+        when (content) {
+            is IslandContent.Music -> open = !open
+            IslandContent.Idle -> if (config.quickActions) IslandPanel.open.value = !panelOpen
+            is IslandContent.Alarm, null -> Unit
+            else -> expanded = !expanded
+        }
+    }
+    fun openApp() {
+        when (val c = content) {
+            is IslandContent.Notification -> {
+                val note = p as? Pop.Note
+                c.open?.let { send(context, it) }
+                // Opened from the island the way it would be from the shade: cleared if it asks to be.
+                if (note?.autoCancel == true) note.key?.let { NotificationDotsService.cancel(it) }
+                pop = null
+                expanded = false
+            }
+            is IslandContent.Charging -> {
+                SystemActions.openBatterySettings(context)
+                pop = null
+            }
+            is IslandContent.Music -> music?.controller?.sessionActivity?.let { send(context, it) }
+            is IslandContent.Call, is IslandContent.Timer, is IslandContent.Alarm -> ongoing?.open?.let { send(context, it) }
+            // Nothing to open while resting: the quick actions instead.
+            IslandContent.Idle -> expand()
+            null -> Unit
+        }
+    }
+    fun perform(action: IslandAction) {
+        when (action) {
+            IslandAction.OpenApp -> openApp()
+            IslandAction.Expand -> expand()
+            IslandAction.Nothing -> Unit
+        }
     }
     IslandView(
         config, accent, content, alarm,
         font = font,
         reduceMotion = reduceMotion,
+        layout = layout,
         panel = if (panelShown) {
             { QuickPanel(config, accent, panelState.copy(message = message), actions, reduceMotion = reduceMotion, font = font) }
         } else null,
         onTap = {
-            when (val c = content) {
-                is IslandContent.Notification -> { c.open?.let { send(context, it) }; pop = null }
-                is IslandContent.Charging -> pop = null
-                is IslandContent.Music -> open = !open
-                // Tapping the resting island opens (or closes) the quick actions.
-                IslandContent.Idle -> if (config.quickActions) IslandPanel.open.value = !panelOpen
-                null -> Unit
+            // A tap on something expanded folds it back first.
+            if ((expanded || open) && content !is IslandContent.Idle) {
+                expanded = false
+                open = false
+            } else {
+                perform(config.tapAction)
             }
         },
+        onLongPress = { perform(config.longPressAction) },
         // A swipe down opens the quick actions from any state, even during music or charging.
-        onSwipeDown = { if (config.quickActions) IslandPanel.open.value = true },
+        onSwipeDown = { if (config.quickActions && !sideways) IslandPanel.open.value = true },
     )
 }
 

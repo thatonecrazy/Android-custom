@@ -1,5 +1,55 @@
 package app.veneer.ui.customize
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Cancel
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Switch
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.coerceAtLeast
+import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
+import app.veneer.data.IslandAction
+import app.veneer.system.IslandMode
+import app.veneer.system.IslandRunner
+import app.veneer.system.IslandStatus
+import app.veneer.system.IslandTestNotification
+import app.veneer.system.SystemActions
+import app.veneer.ui.island.IslandButtonView
+import app.veneer.ui.island.glowRoom
+import kotlinx.coroutines.delay
 import android.media.session.MediaSessionManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -109,24 +159,66 @@ import app.veneer.ui.island.IslandView
 import app.veneer.veneer
 
 private enum class Sample(val label: String) {
-    Idle("Resting"), Charging("Charging"), Music("Music"), MusicOpen("Music, open"), Lyrics("Lyrics"), Message("Notification"), Quick("Quick actions"),
+    Idle("Resting"), Charging("Charging"), Music("Music"), MusicOpen("Music, open"), Lyrics("Lyrics"),
+    Message("Notification"), Call("Call"), Timer("Timer"), Quick("Quick actions"),
 }
 
-/** Settings for the island, with a live preview at the top of a pretend phone screen. */
+/** Whether Android connected Veneer to notifications after being asked to. */
+private enum class Reconnect { NotNeeded, Trying, Failed }
+
+/**
+ * Settings for the island: whether it can run (and why not), its status, how it looks and what
+ * opens it, with a live preview pinned at the top. Every change also shows on the real island.
+ */
 @Composable
 fun IslandScreen(state: LauncherState, apps: List<AppEntry>, onBack: () -> Unit) {
     val context = LocalContext.current
     val app = context.veneer
     val config = state.island
     fun update(transform: (IslandConfig) -> IslandConfig) = app.store.update { it.copy(island = transform(it.island)) }
-    var serviceOn by remember { mutableStateOf(LockService.isEnabled(context)) }
-    var notificationAccess by remember { mutableStateOf(NotificationDotsService.isAllowed(context)) }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        serviceOn = LockService.isEnabled(context)
-        notificationAccess = NotificationDotsService.isAllowed(context)
+
+    // What the island needs, read again when the page comes back and every second while it's open.
+    var overlay by remember { mutableStateOf(IslandRunner.canDrawOverlays(context)) }
+    var access by remember { mutableStateOf(NotificationDotsService.isAllowed(context)) }
+    var accessibility by remember { mutableStateOf(LockService.running) }
+    fun look() {
+        overlay = IslandRunner.canDrawOverlays(context)
+        access = NotificationDotsService.isAllowed(context)
+        accessibility = LockService.running
     }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        look()
+        IslandStatus.load(context)
+        IslandRunner.recheck()
+    }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1000)
+            look()
+        }
+    }
+    val listening by NotificationDotsService.connected.collectAsState()
+    val mode by IslandRunner.mode.collectAsState()
+    val lastNotification by IslandStatus.lastNotification.collectAsState()
+    val lastShown by IslandStatus.lastShown.collectAsState()
+    // Access is on but Android hasn't connected Veneer: ask it to, and say what to do if it still doesn't.
+    var reconnect by remember { mutableStateOf(Reconnect.NotNeeded) }
+    LaunchedEffect(access, listening) {
+        if (!access || listening) {
+            reconnect = Reconnect.NotNeeded
+            return@LaunchedEffect
+        }
+        reconnect = Reconnect.Trying
+        NotificationDotsService.rebind(context)
+        delay(5000)
+        if (!NotificationDotsService.connected.value) reconnect = Reconnect.Failed
+    }
+    val canRun = accessibility || overlay
+
     var sample by remember { mutableStateOf(Sample.Charging) }
     var fullScreen by rememberSaveable { mutableStateOf(false) }
+    var appsOpen by rememberSaveable { mutableStateOf(false) }
+    var confirmReset by remember { mutableStateOf(false) }
     // A change jumps the preview to the sample that shows it, with a short label for what a picture can't show.
     val notes = remember { PreviewNotes() }
     val lastConfig = remember { arrayOf(config) }
@@ -149,87 +241,170 @@ fun IslandScreen(state: LauncherState, apps: List<AppEntry>, onBack: () -> Unit)
                 ?.forEach { MediaKinds.noteApp(context, it.packageName) }
         }
     }
+    fun openOverlaySettings() {
+        SystemActions.open(context, Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, "package:${context.packageName}".toUri()))
+    }
+    val askToPost = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted && IslandTestNotification.send(context)) return@rememberLauncherForActivityResult
+        // Without permission to post, try the island alone.
+        IslandEvents.post(IslandEvent.Notification("Veneer", "Veneer", "Android didn't let Veneer post a test notification, so this one skipped notification access", null, null))
+        Toast.makeText(context, "Android didn't allow the test notification. Showing it in the island directly.", Toast.LENGTH_LONG).show()
+    }
+    fun sendTest() {
+        if (!config.enabled || !canRun) {
+            Toast.makeText(context, "Turn on \"Show the island\" first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            askToPost.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else if (!IslandTestNotification.send(context)) {
+            Toast.makeText(context, "Notifications from Veneer are turned off in Android's settings", Toast.LENGTH_LONG).show()
+        }
+    }
 
     BackHandler(enabled = fullScreen) { fullScreen = false }
     Box(Modifier.fillMaxSize()) {
-    SettingsPage("Island", onBack, state, apps, preview = null, section = Section.Island) {
-        item {
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(Brush.verticalGradient(listOf(Color(0xFF3A3A44), Color(0xFF16161C))))
-                    .animateContentSize()
-                    .heightIn(min = 220.dp)
-                    .padding(bottom = 16.dp)
-                    .testTag("islandPreview"),
-            ) {
-                IslandStage(config, accent, sample, font, reduceMotion)
-                // Tapping the preview shows it full screen; nothing inside it reacts on its own.
-                Box(
-                    Modifier
-                        .matchParentSize()
-                        .clickable(remember { MutableInteractionSource() }, indication = null) { fullScreen = true }
-                        .semantics {
-                            contentDescription = "Island preview. Tap to see it full screen"
-                            role = Role.Button
-                        },
-                )
-                if (!config.enabled && notes.note == null) {
-                    Text(
-                        "The island is off",
-                        color = Color.White,
-                        style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Bold),
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .clip(RoundedCornerShape(50))
-                            .background(Color.Black.copy(alpha = 0.55f))
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                            .testTag("islandOff"),
-                    )
-                }
-                NoteView(notes, Modifier.align(Alignment.BottomCenter).padding(horizontal = 12.dp))
-            }
-        }
+    SettingsPage(
+        "Island", onBack, state, apps, preview = null, section = Section.Island,
+        pinned = {
+            IslandPreviewCard(config, accent, sample, font, reduceMotion, notes) { fullScreen = true }
+        },
+    ) {
         item {
             ChoiceRow(null, Sample.entries, sample, { it.label }) { sample = it }
         }
-
-        item { SectionHeader("Turn on") }
         item {
             SettingCard {
-                SwitchRow("Show the island", config.enabled, "Over every app, at the top of the screen") { b -> update { it.copy(enabled = b) } }
-                if (config.enabled && !serviceOn) {
-                    ClickRow(
-                        "Let Veneer draw over the status bar",
-                        "Turn on \"Veneer\" in Accessibility. It's the same switch as the screen lock gesture.",
-                        icon = Icons.Filled.Accessibility,
-                    ) { LockService.openSettings(context) }
-                    NoteText("Android only lets accessibility services draw above the status bar. Veneer's reads nothing on your screen.")
+                // Never looks on when the island can't actually run.
+                SwitchRow(
+                    "Show the island",
+                    config.enabled && canRun,
+                    if (canRun) "A small pill over the front camera, on top of every app and the home screen" else "Needs \"Appear on top\" first",
+                    icon = Icons.Filled.Smartphone,
+                ) { on ->
+                    update { it.copy(enabled = on) }
+                    if (on && !canRun) openOverlaySettings()
                 }
-                if (config.enabled && (config.music || config.notifications) && !notificationAccess) {
-                    ClickRow(
-                        "Allow notification access",
-                        "Needed to show music and notifications in the island",
-                        icon = Icons.Filled.NotificationsActive,
-                    ) { NotificationDotsService.requestAccess(context) }
+            }
+        }
+        if (!canRun) {
+            item {
+                WarningCard(
+                    "Veneer can't show the island yet",
+                    "Allow \"Appear on top\" for Veneer. If Android says it's a restricted setting, open Veneer's App info, tap ⋮, then Allow restricted settings.",
+                    "Allow",
+                    tag = "warningOverlay",
+                ) { openOverlaySettings() }
+            }
+        }
+        if (!access) {
+            item {
+                WarningCard(
+                    "Notifications and music need notification access",
+                    "Without it the island shows charging, timers and alarms only.",
+                    "Allow",
+                    tag = "warningAccess",
+                ) { NotificationDotsService.requestAccess(context) }
+            }
+        } else if (reconnect == Reconnect.Failed) {
+            item {
+                WarningCard(
+                    "Android isn't connecting Veneer to your notifications",
+                    "Notification access is on, but Android hasn't connected it, and asking again didn't help. Turn Veneer's notification access off and on again.",
+                    "Open settings",
+                    tag = "warningReconnect",
+                ) { NotificationDotsService.requestAccess(context) }
+            }
+        }
+        item {
+            StatusPanel(
+                overlay = overlay,
+                access = access,
+                listening = listening,
+                reconnecting = reconnect == Reconnect.Trying,
+                running = if (!config.enabled) null else mode,
+                enabled = config.enabled,
+                lastNotification = lastNotification,
+                lastShown = lastShown,
+            )
+        }
+
+        item { SectionHeader("Customize: look") }
+        item {
+            SettingCard {
+                IntSliderRow("Width", config.widthDp, 40..240, { "$it dp" }) { v -> update { it.copy(widthDp = v) } }
+                IntSliderRow("Height", config.heightDp, 20..56, { "$it dp" }) { v -> update { it.copy(heightDp = v) } }
+                NudgePad(config.nudgeXDp, config.nudgeYDp, onNudge = { dx, dy ->
+                    update { it.copy(nudgeXDp = (it.nudgeXDp + dx).coerceIn(-200, 200), nudgeYDp = (it.nudgeYDp + dy).coerceIn(-60, 120)) }
+                }, onSnap = { update { it.copy(nudgeXDp = 0, nudgeYDp = 0) } })
+                IntSliderRow("Corner roundness", config.cornerPercent, 0..100, { "$it%" }) { v -> update { it.copy(cornerPercent = v) } }
+                ColorRow("Color", config.background, "Black blends into the camera hole", allowAlpha = false) { c -> update { it.copy(background = c) } }
+                IntSliderRow("Transparency", 100 - config.opacity, 0..90, { if (it == 0) "Solid" else "$it%" }) { v -> update { it.copy(opacity = 100 - v) } }
+                ColorRow("Text and icons", config.content, allowAlpha = false) { c -> update { it.copy(content = c) } }
+                ColorRow(
+                    "Highlight",
+                    config.accent ?: state.theme.accent,
+                    if (config.accent == null) "Same as your accent color. Used for the bolt, music bars and timers." else "The bolt, music bars and timers",
+                    allowAlpha = false,
+                ) { c -> update { it.copy(accent = c) } }
+                SwitchRow("Outline", config.outline, "A thin edge around the island") { b -> update { it.copy(outline = b) } }
+                SwitchRow("Glow", config.glow, "A soft light around the island") { b -> update { it.copy(glow = b) } }
+                if (config.outline || config.glow) {
+                    ColorRow(
+                        "Outline and glow color",
+                        config.outlineColor ?: config.accent ?: state.theme.accent,
+                        if (config.outlineColor == null) "Same as the highlight" else null,
+                        allowAlpha = false,
+                    ) { c -> update { it.copy(outlineColor = c) } }
                 }
             }
         }
 
-        item { SectionHeader("What it shows") }
+        item { SectionHeader("Customize: behavior") }
         item {
             SettingCard {
-                SwitchRow("Charging", config.charging, "Pops open with the battery level when you plug in") { b -> update { it.copy(charging = b) } }
-                SwitchRow("Music", config.music, "The song's cover and moving bars while music plays. Tap for controls.") { b -> update { it.copy(music = b) } }
+                Text("What opens it", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp))
+                SwitchRow("Charging", config.charging, "The battery level when you plug in") { b -> update { it.copy(charging = b) } }
+                SwitchRow("Music", config.music, "The song's cover and moving bars while music plays") { b -> update { it.copy(music = b) } }
                 SwitchRow("Lyrics", config.lyrics, "Looks the song up on lrclib.net when you open lyrics") { b -> update { it.copy(lyrics = b) } }
                 SwitchRow("Notifications", config.notifications, "New messages pop up for a moment. On the lock screen it only says something arrived.") { b ->
                     update { it.copy(notifications = b) }
                 }
-                SwitchRow("Alarms", config.alarms, "A small bubble when an alarm is set for the next 12 hours") { b -> update { it.copy(alarms = b) } }
-                SwitchRow("Resting pill", config.idlePill, "A small pill around the camera when nothing is happening") { b -> update { it.copy(idlePill = b) } }
-                IntSliderRow("Pop-ups stay for", config.popSeconds, 2..10, { "$it seconds" }) { v -> update { it.copy(popSeconds = v) } }
+                SwitchRow("Timers and alarms", config.alarms, "A timer counting down, a ringing alarm, and a bubble for the next alarm") { b -> update { it.copy(alarms = b) } }
+                SwitchRow("Calls", config.calls, "Who's calling, with Answer and Decline") { b -> update { it.copy(calls = b) } }
+                IntSliderRow("Stays open for", config.popSeconds.coerceIn(2, 10), 2..10, { "$it seconds" }) { v -> update { it.copy(popSeconds = v) } }
+                ChoiceRow("Tap", IslandAction.entries, config.tapAction, { it.label }) { a -> update { it.copy(tapAction = a) } }
+                ChoiceRow("Long press", IslandAction.entries, config.longPressAction, { it.label }) { a -> update { it.copy(longPressAction = a) } }
+                SwitchRow("Hide in full screen apps", config.hideInFullScreen, "Videos and games keep the whole screen") { b -> update { it.copy(hideInFullScreen = b) } }
+            }
+        }
+        item {
+            SettingCard {
+                SwitchRow("Hide message text", config.hideMessageText, "Shows who a notification is from, not what it says") { b ->
+                    update { it.copy(hideMessageText = b) }
+                }
+                val packages = apps.map { it.packageName }.distinct()
+                val allowed = packages.count { it !in config.blockedApps }
+                ClickRow(
+                    "Apps allowed on the island",
+                    "$allowed of ${packages.size} apps. Tap to ${if (appsOpen) "hide the list" else "pick"}.",
+                    icon = Icons.Filled.Apps,
+                ) { appsOpen = !appsOpen }
+            }
+        }
+        if (appsOpen) {
+            val entries = apps.distinctBy { it.packageName }.sortedBy { it.label.lowercase() }
+            items(entries, key = { "allow-" + it.packageName }) { entry ->
+                val pkg = entry.packageName
+                ClickRow(
+                    entry.label,
+                    leading = { AppIcon(entry, null, 36.dp) },
+                    trailing = {
+                        Switch(checked = pkg !in config.blockedApps, onCheckedChange = { on ->
+                            update { it.copy(blockedApps = if (on) it.blockedApps - pkg else it.blockedApps + pkg) }
+                        }, modifier = Modifier.testTag("allow-$pkg"))
+                    },
+                ) { update { it.copy(blockedApps = if (pkg in it.blockedApps) it.blockedApps - pkg else it.blockedApps + pkg) } }
             }
         }
 
@@ -239,7 +414,7 @@ fun IslandScreen(state: LauncherState, apps: List<AppEntry>, onBack: () -> Unit)
                 NoteText("Only music changes the island; videos leave it as it is. Apps that have played something are listed here. Pick Music or Video when Automatic gets an app wrong.")
                 if (config.mediaApps.isEmpty()) {
                     NoteText(
-                        if (notificationAccess) "Apps show up here after they play something."
+                        if (access) "Apps show up here after they play something."
                         else "Apps show up here after they play something, once Veneer has notification access.",
                     )
                 }
@@ -284,39 +459,30 @@ fun IslandScreen(state: LauncherState, apps: List<AppEntry>, onBack: () -> Unit)
             }
         }
 
-        item { SectionHeader("Look") }
-        item {
-            SettingCard {
-                ColorRow("Background", config.background, "Black blends into the camera hole") { c -> update { it.copy(background = c) } }
-                ColorRow("Text and icons", config.content, allowAlpha = false) { c -> update { it.copy(content = c) } }
-                ColorRow(
-                    "Highlight",
-                    config.accent ?: state.theme.accent,
-                    if (config.accent == null) "Same as your accent color. Used for the bolt, music bars and outline." else "The bolt, music bars and outline",
-                    allowAlpha = false,
-                ) { c -> update { it.copy(accent = c) } }
-                SwitchRow("Glowing outline", config.outline, "A thin edge in the highlight color") { b -> update { it.copy(outline = b) } }
-            }
-        }
-
-        item { SectionHeader("Size and place") }
-        item {
-            SettingCard {
-                IntSliderRow("Width", config.widthDp, 40..240, { "$it dp" }) { v -> update { it.copy(widthDp = v) } }
-                IntSliderRow("Height", config.heightDp, 20..56, { "$it dp" }) { v -> update { it.copy(heightDp = v) } }
-                IntSliderRow("From the top", config.offsetYDp, 0..60, { "$it dp" }) { v -> update { it.copy(offsetYDp = v) } }
-                IntSliderRow("Left or right", config.offsetXDp, -160..160, { if (it == 0) "Centered" else "$it dp" }) { v -> update { it.copy(offsetXDp = v) } }
-                NoteText("The island centers itself on the front camera. Use these to fit it exactly around the camera hole.")
-            }
-        }
-
         item { SectionHeader("Try it") }
         item {
             SettingCard {
-                ClickRow("Show a test notification", if (config.enabled && serviceOn) "Pops open at the top of your screen" else "Turn the island on first", icon = Icons.Filled.PlayCircle) {
-                    IslandEvents.post(IslandEvent.Notification("Veneer", "Hello from the island", "This is what new messages look like.", null, null))
-                }
+                ClickRow(
+                    "Send test notification",
+                    "A real notification from Veneer. The island should pop open with it within a second.",
+                    icon = Icons.Filled.NotificationsActive,
+                ) { sendTest() }
                 ClickRow("Show charging", icon = Icons.Filled.PlayCircle) { IslandEvents.post(IslandEvent.Charging(76)) }
+            }
+        }
+        item {
+            SettingCard {
+                ClickRow(
+                    if (accessibility) "Showing over the status bar too" else "Also over the status bar and lock screen",
+                    if (accessibility) "Veneer's accessibility service is on, so the island sits above the status bar's icons."
+                    else "Optional: turn on \"Veneer\" in Accessibility. It reads nothing on your screen. If Android says it's a restricted setting, allow it in Veneer's App info first.",
+                    icon = Icons.Filled.Accessibility,
+                ) { LockService.openSettings(context) }
+            }
+        }
+        item {
+            SettingCard {
+                ClickRow("Reset to defaults", "The island's look and behavior go back to how they started", icon = Icons.Filled.Restore) { confirmReset = true }
             }
         }
     }
@@ -340,22 +506,264 @@ fun IslandScreen(state: LauncherState, apps: List<AppEntry>, onBack: () -> Unit)
         }
     }
     }
+    if (confirmReset) {
+        AlertDialog(
+            onDismissRequest = { confirmReset = false },
+            title = { Text("Reset the island?") },
+            text = { Text("Its size, place, colors and what opens it go back to how they started. It stays on, and your tiles and music-or-video choices stay.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    update { it.resetLookAndBehavior() }
+                    confirmReset = false
+                }) { Text("Reset") }
+            },
+            dismissButton = { TextButton(onClick = { confirmReset = false }) { Text("Cancel") } },
+        )
+    }
 }
 
-/** A pretend status bar with the island in its place, showing [sample]. */
+/** The preview pinned at the top: a pretend status bar with the island in its place. Tall samples shrink to fit. */
+@Composable
+private fun IslandPreviewCard(
+    config: IslandConfig,
+    accent: Color,
+    sample: Sample,
+    font: FontFamily,
+    reduceMotion: Boolean,
+    notes: PreviewNotes,
+    onOpen: () -> Unit,
+) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .clip(RoundedCornerShape(28.dp))
+            .background(Brush.verticalGradient(listOf(Color(0xFF3A3A44), Color(0xFF16161C))))
+            .heightIn(min = 150.dp)
+            .testTag("islandPreview"),
+    ) {
+        FitInside(maxHeight = 230.dp) { IslandStage(config, accent, sample, font, reduceMotion) }
+        // Tapping the preview shows it full screen; nothing inside it reacts on its own.
+        Box(
+            Modifier
+                .matchParentSize()
+                .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onOpen)
+                .semantics {
+                    contentDescription = "Island preview. Tap to see it full screen"
+                    role = Role.Button
+                },
+        )
+        if (!config.enabled && notes.note == null) {
+            Text(
+                "The island is off",
+                color = Color.White,
+                style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Bold),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 10.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .testTag("islandOff"),
+            )
+        }
+        NoteView(notes, Modifier.align(Alignment.BottomCenter).padding(horizontal = 12.dp, vertical = 8.dp))
+    }
+}
+
+/** Lays [content] out at its full height and shrinks it, from the top, when it's taller than [maxHeight]. */
+@Composable
+private fun FitInside(maxHeight: Dp, content: @Composable () -> Unit) {
+    Layout(content, Modifier.fillMaxWidth()) { measurables, constraints ->
+        val limit = maxHeight.roundToPx()
+        val placeables = measurables.map { it.measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity)) }
+        val tallest = placeables.maxOfOrNull { it.height } ?: 0
+        val scale = if (tallest > limit) limit.toFloat() / tallest else 1f
+        val width = constraints.maxWidth
+        layout(width, (tallest * scale).roundToInt()) {
+            placeables.forEach { p ->
+                p.placeWithLayer((width - p.width) / 2, 0) {
+                    scaleX = scale
+                    scaleY = scale
+                    transformOrigin = TransformOrigin(0.5f, 0f)
+                }
+            }
+        }
+    }
+}
+
+/** One line of the Status panel: what, how it is, and a green tick or red cross when that matters. */
+@Composable
+private fun StatusLine(label: String, value: String, ok: Boolean?) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 7.dp).testTag("status-$label"), verticalAlignment = Alignment.CenterVertically) {
+        val (icon, tint) = when (ok) {
+            true -> Icons.Filled.CheckCircle to Color(0xFF22A55A)
+            false -> Icons.Filled.Cancel to Color(0xFFE5484D)
+            null -> Icons.Filled.Info to MaterialTheme.colorScheme.onSurfaceVariant
+        }
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(12.dp))
+        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+        Spacer(Modifier.width(8.dp))
+        Text(value, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, textAlign = TextAlign.End, modifier = Modifier.widthIn(max = 190.dp))
+    }
+}
+
+/** "Messages at 10:42, 3 min ago" */
+private fun stamp(context: android.content.Context, s: IslandStatus.Stamp): String {
+    val time = android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(s.at))
+    val ago = android.text.format.DateUtils.getRelativeTimeSpanString(s.at, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS)
+    return "${s.what} at $time, $ago"
+}
+
+/** Whether each thing the island needs is in place, so a problem can be found on the phone itself. */
+@Composable
+private fun StatusPanel(
+    overlay: Boolean,
+    access: Boolean,
+    listening: Boolean,
+    reconnecting: Boolean,
+    running: IslandMode?,
+    enabled: Boolean,
+    lastNotification: IslandStatus.Stamp?,
+    lastShown: IslandStatus.Stamp?,
+) {
+    val context = LocalContext.current
+    SettingCard(Modifier.testTag("statusPanel")) {
+        Text("Status", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp))
+        StatusLine("Appear on top permission", if (overlay) "Granted" else "Not granted", overlay)
+        StatusLine("Notification access", if (access) "Granted" else "Not granted", access)
+        StatusLine(
+            "Notification listener connected",
+            when {
+                listening -> "Yes"
+                reconnecting -> "No, reconnecting..."
+                else -> "No"
+            },
+            listening,
+        )
+        StatusLine(
+            "Island service running",
+            when {
+                running != null -> "Yes, ${running.label}"
+                !enabled -> "No, the island is off"
+                else -> "No"
+            },
+            running != null,
+        )
+        StatusLine("Last notification received", lastNotification?.let { stamp(context, it) } ?: "None yet", null)
+        StatusLine("Last time the island was shown", lastShown?.let { stamp(context, it) } ?: "Never", null)
+        Spacer(Modifier.height(6.dp))
+    }
+}
+
+/** A problem that stops something working, with the button that fixes it. */
+@Composable
+private fun WarningCard(title: String, text: String, button: String, tag: String, onClick: () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .background(MaterialTheme.colorScheme.errorContainer)
+            .padding(16.dp)
+            .testTag(tag),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.onErrorContainer)
+            Spacer(Modifier.width(10.dp))
+            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onErrorContainer)
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onErrorContainer)
+        Spacer(Modifier.height(10.dp))
+        Button(onClick = onClick) { Text(button) }
+    }
+}
+
+/**
+ * Moves the island a little at a time so it lines up with the camera on any phone. Holding an
+ * arrow keeps moving it. "Snap to camera" puts it back in the middle of the camera.
+ */
+@Composable
+private fun NudgePad(x: Int, y: Int, onNudge: (Int, Int) -> Unit, onSnap: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Position", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    if (x == 0 && y == 0) "On the middle of the front camera" else "Moved ${describeNudge(x, y)} from the camera",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("nudgeText"),
+                )
+            }
+            TextButton(onClick = onSnap, enabled = x != 0 || y != 0) { Text("Snap to camera") }
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+            RepeatButton(Icons.Filled.KeyboardArrowLeft, "Move left") { onNudge(-1, 0) }
+            RepeatButton(Icons.Filled.KeyboardArrowUp, "Move up") { onNudge(0, -1) }
+            RepeatButton(Icons.Filled.KeyboardArrowDown, "Move down") { onNudge(0, 1) }
+            RepeatButton(Icons.Filled.KeyboardArrowRight, "Move right") { onNudge(1, 0) }
+        }
+    }
+}
+
+internal fun describeNudge(x: Int, y: Int): String = listOfNotNull(
+    if (x < 0) "${-x} dp left" else if (x > 0) "$x dp right" else null,
+    if (y < 0) "${-y} dp up" else if (y > 0) "$y dp down" else null,
+).joinToString(" and ")
+
+/** A round button that acts once when tapped, and over and over while held. */
+@Composable
+private fun RepeatButton(icon: ImageVector, label: String, action: () -> Unit) {
+    val latest by rememberUpdatedState(action)
+    Box(
+        Modifier
+            .size(52.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.secondaryContainer)
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown()
+                    latest()
+                    // Held: keep going, faster after a moment.
+                    var wait = 400L
+                    while (true) {
+                        val up = withTimeoutOrNull(wait) { waitForUpOrCancellation() }
+                        if (up != null) break
+                        latest()
+                        wait = 70L
+                    }
+                }
+            }
+            .semantics {
+                contentDescription = label
+                role = Role.Button
+            }
+            .testTag(label),
+        contentAlignment = Alignment.Center,
+    ) { Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSecondaryContainer) }
+}
+
+/** A pretend status bar with the island in its place over the camera, showing [sample]. */
 @Composable
 private fun IslandStage(config: IslandConfig, accent: Color, sample: Sample, font: FontFamily, reduceMotion: Boolean) {
-    Box(Modifier.fillMaxWidth()) {
+    Box(Modifier.fillMaxWidth().padding(bottom = 16.dp)) {
         val bar = TextStyle(color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         Row(Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 12.dp)) {
             Text("9:41", style = bar)
             Spacer(Modifier.weight(1f))
             Text("5G  100", style = bar)
         }
+        // The camera the island sits on, so moving it shows against something.
+        Box(Modifier.fillMaxWidth().padding(top = 12.dp), contentAlignment = Alignment.TopCenter) {
+            Box(Modifier.padding(top = 4.dp).size(12.dp).clip(CircleShape).background(Color(0xFF0B0B0F)).testTag("pretendCamera"))
+        }
         Box(
             Modifier
                 .fillMaxWidth()
-                .offset(x = config.offsetXDp.dp, y = config.offsetYDp.dp)
+                .offset(x = config.nudgeXDp.dp, y = config.nudgeYDp.dp)
                 // While the island is off it's only a faint outline of what it would look like.
                 .graphicsLayer { alpha = if (config.enabled) 1f else 0.4f },
             contentAlignment = Alignment.TopCenter,
@@ -363,6 +771,7 @@ private fun IslandStage(config: IslandConfig, accent: Color, sample: Sample, fon
             IslandView(
                 config, accent, sampleContent(sample, config),
                 alarm = if (config.alarms) "7:00 AM" else null,
+                modifier = Modifier.padding(top = (10.dp - glowRoom(config)).coerceAtLeast(0.dp)),
                 font = font,
                 reduceMotion = reduceMotion,
                 panel = if (sample == Sample.Quick && config.quickActions) {
@@ -390,6 +799,7 @@ private fun sampleContent(sample: Sample, config: IslandConfig): IslandContent {
     val lyricsButton = if (config.lyrics) LyricsView(false, LyricsState.Loading, 0L) else null
     fun song(open: Boolean, lyrics: LyricsView?) =
         IslandContent.Music("Late Night Drive", "Your music shows here", SampleCover.image, playing = true, open = open, lyrics = lyrics)
+    val noButtons = listOf(IslandButtonView("Decline") {}, IslandButtonView("Answer") {})
     return when (sample) {
         Sample.Idle, Sample.Quick -> IslandContent.Idle
         Sample.Charging -> if (config.charging) IslandContent.Charging(76) else IslandContent.Idle
@@ -400,13 +810,17 @@ private fun sampleContent(sample: Sample, config: IslandConfig): IslandContent {
             config.lyrics -> song(open = true, lyrics = LyricsView(open = true, state = LyricsState.Found(sampleLyrics), positionMs = 8_500))
             else -> song(open = true, lyrics = null)
         }
-        Sample.Message -> if (config.notifications) IslandContent.Notification("Messages", "Sam", "On my way, see you in 10!", null) else IslandContent.Idle
+        Sample.Message -> if (config.notifications) {
+            IslandContent.Notification("Messages", "Sam", if (config.hideMessageText) "New message" else "On my way, see you in 10!", null)
+        } else IslandContent.Idle
+        Sample.Call -> if (config.calls) IslandContent.Call("Sam", true, null, null, noButtons) else IslandContent.Idle
+        Sample.Timer -> if (config.alarms) IslandContent.Timer("Pasta", System.currentTimeMillis() + 4 * 60_000L + 32_000, emptyList()) else IslandContent.Idle
     }
 }
 
 /**
  * Which sample shows a change on the Island page, and a short label for what a still picture
- * can't show (something turned off, how long pop-ups stay, music or video).
+ * can't show (something turned off, how long pop-ups stay, music or video, taps).
  */
 private fun islandChange(old: IslandConfig, new: IslandConfig, current: Sample, appName: (String) -> String): Pair<Sample?, PreviewNote?> {
     fun off(title: String, text: String) = PreviewNote(title, text, Icons.Filled.Smartphone)
@@ -416,9 +830,21 @@ private fun islandChange(old: IslandConfig, new: IslandConfig, current: Sample, 
         new.music != old.music -> Sample.Music to if (new.music) null else off("Music", "Off: songs leave the island as it is")
         new.lyrics != old.lyrics -> (if (new.lyrics) Sample.Lyrics else Sample.MusicOpen) to null
         new.notifications != old.notifications -> Sample.Message to if (new.notifications) null else off("Notifications", "Off: new messages leave the island as it is")
-        new.alarms != old.alarms -> Sample.Idle to if (new.alarms) null else off("Alarms", "Off: no bubble for the next alarm")
-        new.idlePill != old.idlePill -> Sample.Idle to if (new.idlePill) null else off("Resting pill", "Off: the island hides until something happens")
+        new.hideMessageText != old.hideMessageText -> Sample.Message to null
+        new.blockedApps != old.blockedApps -> {
+            val pkg = (new.blockedApps + old.blockedApps).first { (it in new.blockedApps) != (it in old.blockedApps) }
+            Sample.Message to PreviewNote(appName(pkg), if (pkg in new.blockedApps) "Its notifications stay off the island" else "Its notifications show on the island", Icons.Filled.Notifications)
+        }
+        new.alarms != old.alarms -> Sample.Timer to if (new.alarms) null else off("Timers and alarms", "Off: no timers, ringing alarms or alarm bubble")
+        new.calls != old.calls -> Sample.Call to if (new.calls) null else off("Calls", "Off: calls leave the island as it is")
         new.popSeconds != old.popSeconds -> Sample.Message to PreviewNote("Pop-ups", "Stay open for ${new.popSeconds} seconds", Icons.Filled.Timer)
+        new.tapAction != old.tapAction -> null to PreviewNote("Tap", new.tapAction.label, Icons.Filled.TouchApp)
+        new.longPressAction != old.longPressAction -> null to PreviewNote("Long press", new.longPressAction.label, Icons.Filled.TouchApp)
+        new.hideInFullScreen != old.hideInFullScreen -> null to PreviewNote(
+            "Full screen apps",
+            if (new.hideInFullScreen) "The island hides while a video or game is full screen" else "The island stays on top of full screen apps too",
+            Icons.Filled.Fullscreen,
+        )
         new.mediaKinds != old.mediaKinds -> {
             val pkg = (new.mediaKinds.keys + old.mediaKinds.keys).first { new.mediaKinds[it] != old.mediaKinds[it] }
             val kind = new.mediaKinds[pkg]
@@ -434,8 +860,8 @@ private fun islandChange(old: IslandConfig, new: IslandConfig, current: Sample, 
         // The highlight shows on the charging bolt, text on the battery level, and the size on the resting pill.
         new.accent != old.accent && !new.outline && current in setOf(Sample.Idle, Sample.Message, Sample.Quick) -> Sample.Charging to null
         new.content != old.content && current == Sample.Idle -> Sample.Charging to null
-        (new.widthDp != old.widthDp || new.heightDp != old.heightDp) && current in setOf(Sample.MusicOpen, Sample.Lyrics, Sample.Message) ->
-            (if (new.idlePill) Sample.Idle else Sample.Charging) to null
+        (new.widthDp != old.widthDp || new.heightDp != old.heightDp || new.nudgeXDp != old.nudgeXDp || new.nudgeYDp != old.nudgeYDp) &&
+            current !in setOf(Sample.Idle, Sample.Quick) -> Sample.Idle to null
         else -> null to null
     }
 }

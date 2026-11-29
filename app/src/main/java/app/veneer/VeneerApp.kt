@@ -7,6 +7,9 @@ import app.veneer.data.StateStore
 import app.veneer.fonts.FontManager
 import app.veneer.icons.IconPackManager
 import app.veneer.icons.IconProvider
+import app.veneer.system.IslandRunner
+import app.veneer.system.IslandStatus
+import app.veneer.system.NotificationDotsService
 import app.veneer.system.WallpaperShuffler
 import app.veneer.system.LyricsRepository
 import app.veneer.system.Updater
@@ -14,6 +17,7 @@ import app.veneer.system.WeatherRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -50,6 +54,14 @@ class VeneerApp : Application() {
         weather = WeatherRepository(this, store)
         scope.launch {
             apps.packageChanges.collect { icons.onPackageChanged(it) }
+        }
+        // The island comes back whenever the app's process starts: after a reboot, an update, or being closed.
+        IslandStatus.load(this)
+        IslandRunner.start(this)
+        scope.launch {
+            // Android usually connects notification access by itself within a moment; if not, ask it to.
+            delay(4_000)
+            NotificationDotsService.rebindIfNeeded(this@VeneerApp)
         }
     }
 }

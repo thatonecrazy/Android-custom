@@ -30,6 +30,7 @@ import app.veneer.data.IconFinish
 import app.veneer.data.IconShape
 import app.veneer.data.IconRef
 import app.veneer.data.IconStyle
+import app.veneer.data.IslandAction
 import app.veneer.data.IslandConfig
 import app.veneer.data.MediaKind
 import app.veneer.data.QuickTile
@@ -476,10 +477,18 @@ class PreviewsTest {
             island { it.copy(music = true) }
             picture(p, "Lyrics", tag) { island { it.copy(lyrics = false) } }
             picture(p, "Notifications", tag) { island { it.copy(notifications = false) } }
-            picture(p, "Alarms", tag) { island { it.copy(alarms = false) } }
-            picture(p, "Resting pill", tag) { island { it.copy(idlePill = false) } }
-            island { it.copy(idlePill = true) }
-            label(p, "Pop-ups stay for", "Stay open for 7 seconds", tag) { island { it.copy(popSeconds = 7) } }
+            island { it.copy(notifications = true) }
+            picture(p, "Hide message text", tag) { island { it.copy(hideMessageText = true) } }
+            label(p, "Apps allowed on the island", "Its notifications stay off the island", tag) {
+                island { it.copy(blockedApps = setOf("com.example.messages")) }
+            }
+            picture(p, "Timers and alarms", tag) { island { it.copy(alarms = false) } }
+            picture(p, "Calls", tag) { island { it.copy(calls = false) } }
+            island { it.copy(alarms = true, calls = true) }
+            label(p, "Stays open for", "Stay open for 7 seconds", tag) { island { it.copy(popSeconds = 7) } }
+            label(p, "Tap", "Expand the island", tag) { island { it.copy(tapAction = IslandAction.Expand) } }
+            label(p, "Long press", "Nothing", tag) { island { it.copy(longPressAction = IslandAction.Nothing) } }
+            label(p, "Hide in full screen apps", "hides while a video or game is full screen", tag) { island { it.copy(hideInFullScreen = true) } }
             label(p, "Music or video?", "Video: leaves the island as it is", tag) {
                 island { it.copy(mediaKinds = mapOf("com.example.music" to MediaKind.Video)) }
             }
@@ -488,14 +497,20 @@ class PreviewsTest {
             picture(p, "Quick action tiles: reorder", tag) { island { it.copy(tiles = it.tiles.reversed()) } }
             picture(p, "Quick actions drop-down", tag) { island { it.copy(quickActions = false) } }
             island { it.copy(quickActions = true) }
-            picture(p, "Background", tag) { island { it.copy(background = 0xFF2A0A4A.toInt()) } }
+            picture(p, "Color", tag) { island { it.copy(background = 0xFF2A0A4A.toInt()) } }
+            picture(p, "Transparency", tag) { island { it.copy(opacity = 45) } }
             picture(p, "Text and icons", tag) { island { it.copy(content = 0xFFFFD43B.toInt()) } }
             picture(p, "Highlight", tag) { island { it.copy(accent = 0xFF00E5FF.toInt()) } }
-            picture(p, "Glowing outline", tag) { island { it.copy(outline = true) } }
+            picture(p, "Outline", tag) { island { it.copy(outline = true) } }
+            picture(p, "Outline and glow color", tag) { island { it.copy(outlineColor = 0xFFFF4D9A.toInt()) } }
+            picture(p, "Glow", tag) { island { it.copy(glow = true) } }
+            picture(p, "Corner roundness", tag) { island { it.copy(cornerPercent = 20) } }
             picture(p, "Width", tag) { island { it.copy(widthDp = 170) } }
             picture(p, "Height", tag) { island { it.copy(heightDp = 44) } }
-            picture(p, "From the top", tag) { island { it.copy(offsetYDp = 30) } }
-            picture(p, "Left or right", tag) { island { it.copy(offsetXDp = -60) } }
+            picture(p, "Position: nudge down", tag) { island { it.copy(nudgeYDp = 12) } }
+            picture(p, "Position: nudge left", tag) { island { it.copy(nudgeXDp = -30) } }
+            picture(p, "Snap to camera", tag) { island { it.copy(nudgeXDp = 0, nudgeYDp = 0) } }
+            picture(p, "Reset to defaults", tag) { island { it.resetLookAndBehavior() } }
         }
         report("island")
     }

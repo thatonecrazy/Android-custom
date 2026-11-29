@@ -8,44 +8,23 @@ import android.content.res.Configuration
 import android.os.Build
 import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
-import app.veneer.veneer
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.launch
 
 /**
  * Does the two things Android reserves for accessibility services: locking the phone from a home
- * screen gesture, and drawing the island above the status bar. It reads nothing on screen and
+ * screen gesture, and letting the island draw above the status bar and the lock screen. Without it
+ * the island still shows over every app through "Appear on top". It reads nothing on screen and
  * ignores every event.
  */
 class LockService : AccessibilityService() {
 
-    private var scope: CoroutineScope? = null
-    private var island: IslandOverlay? = null
-
     override fun onServiceConnected() {
         instance = this
-        scope?.cancel()
-        val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-        scope = serviceScope
-        val overlay = IslandOverlay(this, serviceScope)
-        island = overlay
-        serviceScope.apply {
-            launch {
-                veneer.store.state.map { it.island }.distinctUntilChanged().collect { config ->
-                    if (config.enabled) overlay.show(config) else overlay.hide()
-                }
-            }
-        }
+        IslandRunner.attachAccessibility(this)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        island?.refresh()
+        IslandRunner.refresh()
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
@@ -59,11 +38,8 @@ class LockService : AccessibilityService() {
     }
 
     private fun shutDown() {
-        instance = null
-        scope?.cancel()
-        scope = null
-        island?.hide()
-        island = null
+        if (instance === this) instance = null
+        IslandRunner.detachAccessibility(this)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit

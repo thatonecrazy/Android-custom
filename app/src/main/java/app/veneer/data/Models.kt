@@ -392,27 +392,61 @@ enum class QuickTile(val label: String) {
     }
 }
 
-/** The island: a pill at the top of the screen that grows to show charging, music, notifications and alarms. */
+/** What tapping or holding the island does. */
+@Serializable
+enum class IslandAction(val label: String) {
+    OpenApp("Open the app"),
+    Expand("Expand the island"),
+    Nothing("Nothing"),
+}
+
+/**
+ * The island: a small pill always on screen over the front camera, that grows to show charging,
+ * music, notifications, calls, timers and alarms, then shrinks back.
+ */
 @Serializable
 data class IslandConfig(
     val enabled: Boolean = false,
-    /** A small pill around the camera when nothing is happening; off hides the island until something happens. */
-    val idlePill: Boolean = true,
+
+    // What opens it
     val charging: Boolean = true,
     val music: Boolean = true,
     val notifications: Boolean = true,
+    /** Timers counting down, a ringing alarm, and a bubble for the next alarm within 12 hours. */
     val alarms: Boolean = true,
+    val calls: Boolean = true,
+    /** Apps whose notifications stay off the island (package names). Everything else is allowed. */
+    val blockedApps: Set<String> = emptySet(),
+    /** Notifications show who they're from but not what they say. */
+    val hideMessageText: Boolean = false,
+    /** How long the island stays open after something happens, in seconds. */
+    val popSeconds: Int = 4,
+    val tapAction: IslandAction = IslandAction.OpenApp,
+    val longPressAction: IslandAction = IslandAction.Expand,
+    /** Hide the island while an app is full screen (videos, games). */
+    val hideInFullScreen: Boolean = false,
+
+    // Look
     val background: Int = 0xFF000000.toInt(),
+    /** How solid the background is, 10 to 100 percent. */
+    val opacity: Int = 100,
     /** Text and icons. */
     val content: Int = 0xFFFFFFFF.toInt(),
     /** The bolt, the music bars and the outline; null uses the theme's accent. */
     val accent: Int? = null,
     val outline: Boolean = false,
+    /** The outline's color; null uses the highlight color. */
+    val outlineColor: Int? = null,
+    /** A soft glow around the island in the outline color. */
+    val glow: Boolean = false,
+    /** Corner roundness, 0 (square) to 100 (fully round ends). */
+    val cornerPercent: Int = 100,
     val widthDp: Int = 110,
     val heightDp: Int = 32,
-    val offsetYDp: Int = 6,
-    val offsetXDp: Int = 0,
-    val popSeconds: Int = 4,
+    /** Nudges from the middle of the front camera, as seen with the phone upright. */
+    val nudgeXDp: Int = 0,
+    val nudgeYDp: Int = 0,
+
     /** Your own answer to "music or video?" for an app. Apps not in here are decided automatically. */
     val mediaKinds: Map<String, MediaKind> = emptyMap(),
     /** Apps that have played media, most recent first, for the "Music or video?" list. */
@@ -422,7 +456,17 @@ data class IslandConfig(
     val tiles: List<QuickTile> = QuickTile.defaults,
     /** A Lyrics button on the open music card; lyrics are looked up on lrclib.net only when opened. */
     val lyrics: Boolean = true,
-)
+) {
+    /** Look and behavior back to how they started; on/off, app choices and tiles stay. */
+    fun resetLookAndBehavior(): IslandConfig = IslandConfig(
+        enabled = enabled,
+        mediaKinds = mediaKinds,
+        mediaApps = mediaApps,
+        quickActions = quickActions,
+        tiles = tiles,
+        lyrics = lyrics,
+    )
+}
 
 @Serializable
 data class LauncherState(

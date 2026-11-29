@@ -99,18 +99,34 @@ import app.veneer.system.Lyrics
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.roundToInt
+import app.veneer.system.IslandLayout
+import app.veneer.system.IslandEdge
+import androidx.compose.ui.draw.shadow
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Call
+
+/** A button inside the island, such as Answer or Snooze, running one of the notification's own actions. */
+data class IslandButtonView(val label: String, val run: () -> Unit)
 
 /** What the island is showing right now. */
 sealed class IslandContent {
     data object Idle : IslandContent()
-    data class Charging(val percent: Int) : IslandContent()
+
+    /** Plugged in. [expanded] adds how long until full. */
+    data class Charging(val percent: Int, val expanded: Boolean = false, val fullIn: String? = null) : IslandContent()
+
     data class Notification(
         val app: String,
         val title: String,
         val text: String,
         val icon: ImageBitmap?,
         val open: PendingIntent? = null,
+        /** Expanded shows the whole message and stays until tapped. */
+        val expanded: Boolean = false,
     ) : IslandContent()
+
     data class Music(
         val title: String,
         val artist: String,
@@ -121,6 +137,22 @@ sealed class IslandContent {
         /** The lyrics part of the open card; null when lyrics are off. */
         val lyrics: LyricsView? = null,
     ) : IslandContent()
+
+    /** A call: ringing (a card with its buttons), or going on (a pill with the time, a card when expanded). */
+    data class Call(
+        val name: String,
+        val incoming: Boolean,
+        val since: Long?,
+        val icon: ImageBitmap?,
+        val buttons: List<IslandButtonView>,
+        val expanded: Boolean = false,
+    ) : IslandContent()
+
+    /** A timer counting down to [endsAt] (wall-clock milliseconds). */
+    data class Timer(val title: String, val endsAt: Long, val buttons: List<IslandButtonView>, val expanded: Boolean = false) : IslandContent()
+
+    /** An alarm or a finished timer ringing now, with its Snooze and Dismiss buttons. */
+    data class Alarm(val title: String, val text: String, val buttons: List<IslandButtonView>) : IslandContent()
 }
 
 class MusicControls(
@@ -148,14 +180,31 @@ fun animationsOff(): Boolean = !ValueAnimator.areAnimatorsEnabled()
 /** Which layout a content uses. Moving to another layout fades the old contents out, resizes, then fades the new ones in. */
 private fun IslandContent.layoutKey(): String = when (this) {
     IslandContent.Idle -> "idle"
-    is IslandContent.Charging -> "charging"
-    is IslandContent.Notification -> "notification:$app:$title:$text"
+    is IslandContent.Charging -> if (expanded) "chargingCard" else "charging"
+    is IslandContent.Notification -> "notification:$app:$title:$text:$expanded"
     is IslandContent.Music -> when {
         !open -> "pill"
         lyrics?.open == true -> "lyrics"
         else -> "card"
     }
+    is IslandContent.Call -> if (incoming || expanded) "callCard" else "callPill"
+    is IslandContent.Timer -> if (expanded) "timerCard" else "timerPill"
+    is IslandContent.Alarm -> "alarm"
 }
+
+/** Whether a content is drawn as a card (rounded rectangle) rather than a pill. */
+private fun IslandContent.isCard(): Boolean = when (this) {
+    is IslandContent.Notification -> true
+    is IslandContent.Music -> open
+    is IslandContent.Charging -> expanded
+    is IslandContent.Call -> incoming || expanded
+    is IslandContent.Timer -> expanded
+    is IslandContent.Alarm -> true
+    IslandContent.Idle -> false
+}
+
+/** Room around the island for its glow, which would otherwise be cut off at the window's edge. */
+internal fun glowRoom(config: IslandConfig): Dp = if (config.glow) 14.dp else 0.dp
 
 /** Holds the last drop-down so it can fold away after the island stops asking for it. */
 private class PanelHolder {
@@ -164,8 +213,9 @@ private class PanelHolder {
 
 /**
  * The island: a pill that grows into a wider pill or a card for what's happening, with an alarm
- * bubble beside it and the quick actions drop-down under it. Tap and swipe down are reported to
- * [onTap] and [onSwipeDown]; buttons inside handle their own taps.
+ * bubble beside it and the quick actions drop-down under it. With the phone turned, it sits on
+ * the side the camera is on. Tap, long press and swipe down are reported to [onTap], [onLongPress]
+ * and [onSwipeDown]; buttons inside handle their own taps.
  */
 @Composable
 fun IslandView(
@@ -177,15 +227,20 @@ fun IslandView(
     font: FontFamily? = null,
     panel: (@Composable () -> Unit)? = null,
     reduceMotion: Boolean = false,
+    layout: IslandLayout = IslandLayout(),
     onTap: () -> Unit = {},
+    onLongPress: () -> Unit = {},
     onSwipeDown: () -> Unit = {},
 ) {
-    if (content == null || (content == IslandContent.Idle && !config.idlePill)) return
-    val bg = Color(config.background)
+    if (content == null) return
+    val base = Color(config.background)
+    val bg = base.copy(alpha = base.alpha * config.opacity.coerceIn(10, 100) / 100f)
     val fg = Color(config.content)
+    val line = config.outlineColor?.let { Color(it) } ?: accent
     val h = config.heightDp.coerceIn(20, 60).dp
     val w = config.widthDp.coerceIn(40, 300).dp
     val text = TextStyle(color = fg, fontFamily = font, fontSize = 14.sp)
+    val sideways = layout.edge == IslandEdge.Left || layout.edge == IslandEdge.Right
 
     // Changing layout: contents fade out, the island springs to its new size, then the new contents fade in.
     var shown by remember { mutableStateOf(content) }
@@ -202,7 +257,7 @@ fun IslandView(
         }
         contentAlpha.animateTo(0f, tween(70))
         shown = content
-        if (content is IslandContent.Notification) {
+        if (content is IslandContent.Notification && layout.edge == IslandEdge.Top) {
             // Notifications drop down from the camera with a small bounce.
             launch {
                 drop.snapTo(-20f)
@@ -222,13 +277,17 @@ fun IslandView(
         label = "squeeze",
     )
 
-    val showBubble = alarm != null && (display == IslandContent.Idle || display is IslandContent.Music && !display.open)
-    val card = display is IslandContent.Notification || display is IslandContent.Music && display.open
-    val shape: Shape = if (card) RoundedCornerShape(28.dp) else RoundedCornerShape(50)
+    val showBubble = !sideways && alarm != null && (display == IslandContent.Idle || display is IslandContent.Music && !display.open)
+    val card = display.isCard()
+    val round = config.cornerPercent.coerceIn(0, 100) / 100f
+    val shape: Shape = if (card) RoundedCornerShape((28 * round).dp) else RoundedCornerShape(percent = (50 * round).roundToInt())
+    val bubbleShape = RoundedCornerShape(percent = (50 * round).roundToInt())
+    // Under the status bar's own icons, a card's text starts below them.
+    val gap = if (card && layout.edge == IslandEdge.Top) layout.cardTopGapDp.dp else 0.dp
     val holder = remember { PanelHolder() }
     if (panel != null) holder.panel = panel
 
-    Column(modifier.testTag("island"), horizontalAlignment = Alignment.CenterHorizontally) {
+    val island: @Composable () -> Unit = {
         Row(verticalAlignment = Alignment.Top) {
             // Same width as the bubble on the other side, so the pill stays over the camera.
             if (showBubble) Spacer(Modifier.width(h + 6.dp))
@@ -239,20 +298,34 @@ fun IslandView(
                         scaleY = squeeze
                         translationY = drop.value.dp.toPx()
                     }
+                    .then(if (config.glow) Modifier.shadow(12.dp, shape, clip = false, ambientColor = line, spotColor = line) else Modifier)
                     .clip(shape)
                     .background(bg)
-                    .then(if (config.outline) Modifier.border(1.5.dp, accent.copy(alpha = 0.85f), shape) else Modifier)
-                    .pointerInput(onTap, onSwipeDown) {
+                    .then(if (config.outline) Modifier.border(1.5.dp, line.copy(alpha = 0.9f), shape) else Modifier)
+                    .pointerInput(onTap, onSwipeDown, onLongPress) {
                         val swipe = 20.dp.toPx()
+                        val holdFor = viewConfiguration.longPressTimeoutMillis
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
                             pressed = true
                             var swiped = false
                             var moved = false
+                            var held = false
                             var handledInside = false
+                            var last = down.uptimeMillis
                             while (true) {
-                                val event = awaitPointerEvent()
+                                // Still and pressed long enough: a long press.
+                                val waiting = !held && !moved && !swiped
+                                val event = if (waiting) {
+                                    withTimeoutOrNull((holdFor - (last - down.uptimeMillis)).coerceAtLeast(1)) { awaitPointerEvent() }
+                                } else awaitPointerEvent()
+                                if (event == null) {
+                                    held = true
+                                    onLongPress()
+                                    continue
+                                }
                                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                last = change.uptimeMillis
                                 val delta: Offset = change.position - down.position
                                 // A swipe down opens the drop-down, unless something inside (the lyrics) is scrolling.
                                 if (!swiped && !change.isConsumed && delta.y > swipe && abs(delta.y) > abs(delta.x)) {
@@ -267,32 +340,41 @@ fun IslandView(
                                 }
                             }
                             pressed = false
-                            if (!swiped && !moved && !handledInside) onTap()
+                            if (!swiped && !moved && !held && !handledInside) onTap()
                         }
                     }
                     .testTag("islandBody")
                     .animateContentSize(if (reduceMotion) snap() else spring<IntSize>(dampingRatio = 0.6f, stiffness = 900f)),
             ) {
-                Box(Modifier.graphicsLayer { alpha = contentAlpha.value }) {
+                Column(Modifier.graphicsLayer { alpha = contentAlpha.value }) {
+                    if (gap > 0.dp) Spacer(Modifier.height(gap))
                     when (display) {
-                        IslandContent.Idle -> Spacer(Modifier.size(w, h))
-                        is IslandContent.Charging -> ChargingContent(display.percent, w, h, accent, text, reduceMotion)
+                        // Turned sideways, the resting pill stands upright along the edge, over the camera.
+                        IslandContent.Idle -> Spacer(Modifier.testTag("restingPill").size(if (sideways) h else w, if (sideways) w else h))
+                        is IslandContent.Charging ->
+                            if (display.expanded) ChargingCard(display, accent, fg, text) else ChargingContent(display.percent, w, h, accent, text, reduceMotion)
                         is IslandContent.Notification -> NotificationContent(display, fg, text, reduceMotion)
                         is IslandContent.Music ->
                             if (display.open) MusicCard(display, accent, fg, text, h, reduceMotion) else MusicPill(display, w, h, accent, reduceMotion)
+                        is IslandContent.Call ->
+                            if (display.incoming || display.expanded) CallCard(display, fg, text) else CallPill(display, w, h, fg, text)
+                        is IslandContent.Timer -> if (display.expanded) TimerCard(display, accent, fg, text) else TimerPill(display, w, h, accent, text)
+                        is IslandContent.Alarm -> AlarmCard(display, accent, fg, text)
                     }
                 }
             }
             if (showBubble) {
                 Spacer(Modifier.width(6.dp))
                 Box(
-                    Modifier.size(h).clip(CircleShape).background(bg)
-                        .then(if (config.outline) Modifier.border(1.5.dp, accent.copy(alpha = 0.85f), CircleShape) else Modifier),
+                    Modifier.size(h).clip(bubbleShape).background(bg)
+                        .then(if (config.outline) Modifier.border(1.5.dp, line.copy(alpha = 0.9f), bubbleShape) else Modifier),
                     contentAlignment = Alignment.Center,
                 ) { Icon(Icons.Filled.Alarm, contentDescription = "Alarm at $alarm", tint = accent, modifier = Modifier.size(h * 0.62f)) }
             }
         }
-        // The quick actions drop-down unfolds downward from the island.
+    }
+    // The quick actions drop-down unfolds away from the edge the island is on.
+    val dropDown: @Composable () -> Unit = {
         AnimatedVisibility(
             visible = panel != null,
             enter = if (reduceMotion) EnterTransition.None else
@@ -302,8 +384,15 @@ fun IslandView(
             exit = if (reduceMotion) ExitTransition.None else
                 shrinkVertically(tween(200), shrinkTowards = Alignment.Top) + fadeOut(tween(140)),
         ) {
-            Box(Modifier.padding(top = 8.dp)) { holder.panel?.invoke() }
+            Box(Modifier.padding(8.dp)) { holder.panel?.invoke() }
         }
+    }
+    val room = Modifier.padding(glowRoom(config))
+    when (layout.edge) {
+        IslandEdge.Top -> Column(modifier.testTag("island").then(room), horizontalAlignment = Alignment.CenterHorizontally) { island(); dropDown() }
+        IslandEdge.Bottom -> Column(modifier.testTag("island").then(room), horizontalAlignment = Alignment.CenterHorizontally) { dropDown(); island() }
+        IslandEdge.Left -> Row(modifier.testTag("island").then(room), verticalAlignment = Alignment.CenterVertically) { island(); dropDown() }
+        IslandEdge.Right -> Row(modifier.testTag("island").then(room), verticalAlignment = Alignment.CenterVertically) { dropDown(); island() }
     }
 }
 
@@ -359,9 +448,146 @@ private fun NotificationContent(n: IslandContent.Notification, fg: Color, text: 
             Text(n.app, style = text.copy(fontSize = 11.sp, color = fg.copy(alpha = 0.6f)), maxLines = 1)
             Text(n.title.ifBlank { n.app }, style = text.copy(fontWeight = FontWeight.Bold), maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (n.text.isNotBlank()) {
-                Text(n.text, style = text.copy(fontSize = 13.sp, color = fg.copy(alpha = 0.8f)), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                // One line as it pops up; the whole message when expanded.
+                Text(
+                    n.text,
+                    style = text.copy(fontSize = 13.sp, color = fg.copy(alpha = 0.8f)),
+                    maxLines = if (n.expanded) 8 else 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("notificationText"),
+                )
             }
         }
+    }
+}
+
+/** Charging, expanded: the level and how long until full. */
+@Composable
+private fun ChargingCard(c: IslandContent.Charging, accent: Color, fg: Color, text: TextStyle) {
+    Row(Modifier.width(300.dp).padding(horizontal = 18.dp, vertical = 14.dp).testTag("chargingCard"), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Filled.Bolt, contentDescription = null, tint = accent, modifier = Modifier.size(34.dp))
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text("Charging", style = text.copy(fontWeight = FontWeight.Bold))
+            Text(c.fullIn?.let { "Full in about $it" } ?: "Plugged in", style = text.copy(fontSize = 13.sp, color = fg.copy(alpha = 0.75f)))
+        }
+        Text("${c.percent}%", style = text.copy(color = accent, fontSize = 24.sp, fontWeight = FontWeight.Bold))
+    }
+}
+
+// --- Calls, timers and alarms ------------------------------------------------------------------
+
+/** "4:05" or "1:02:03": how long since [since], or until [until], updating every second. */
+@Composable
+private fun rememberClock(since: Long? = null, until: Long? = null): String {
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(since, until) {
+        while (true) {
+            now = System.currentTimeMillis()
+            delay(1000 - now % 1000)
+        }
+    }
+    val ms = when {
+        since != null -> now - since
+        until != null -> until - now + 999
+        else -> 0L
+    }.coerceAtLeast(0)
+    val s = ms / 1000
+    return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
+}
+
+@Composable
+private fun ButtonsRow(buttons: List<IslandButtonView>, fg: Color, text: TextStyle) {
+    if (buttons.isEmpty()) return
+    Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        buttons.forEach { b ->
+            val tint = when (b.label.lowercase()) {
+                "answer" -> Color(0xFF22C55E)
+                "decline", "hang up" -> Color(0xFFEF4444)
+                else -> fg.copy(alpha = 0.18f)
+            }
+            Text(
+                b.label,
+                style = text.copy(fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, color = if (tint.alpha < 0.5f) fg else Color.White),
+                maxLines = 1,
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(tint)
+                    .clickable { b.run() }
+                    .padding(vertical = 9.dp)
+                    .testTag("islandButton-${b.label}"),
+            )
+        }
+    }
+}
+
+@Composable
+private fun CallPill(c: IslandContent.Call, w: Dp, h: Dp, fg: Color, text: TextStyle) {
+    val clock = rememberClock(since = c.since)
+    Row(Modifier.width(w + 150.dp).height(h).padding(horizontal = 12.dp).testTag("callPill"), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Filled.Call, contentDescription = "Call", tint = Color(0xFF22C55E), modifier = Modifier.size(h * 0.6f))
+        Spacer(Modifier.width(8.dp))
+        Text(c.name, style = text.copy(fontWeight = FontWeight.Bold), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        if (c.since != null) Text(clock, style = text.copy(color = Color(0xFF22C55E), fontWeight = FontWeight.Bold))
+    }
+}
+
+@Composable
+private fun CallCard(c: IslandContent.Call, fg: Color, text: TextStyle) {
+    val clock = rememberClock(since = c.since)
+    Column(Modifier.width(340.dp).padding(14.dp).testTag("callCard")) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            RoundPicture(c.icon, Icons.Filled.Call, 44.dp, fg, CircleShape)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(c.name, style = text.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    if (c.incoming) "Incoming call" else if (c.since != null) "On a call · $clock" else "On a call",
+                    style = text.copy(fontSize = 13.sp, color = fg.copy(alpha = 0.75f)),
+                )
+            }
+        }
+        ButtonsRow(c.buttons, fg, text)
+    }
+}
+
+@Composable
+private fun TimerPill(t: IslandContent.Timer, w: Dp, h: Dp, accent: Color, text: TextStyle) {
+    val clock = rememberClock(until = t.endsAt)
+    Row(Modifier.width(w + 90.dp).height(h).padding(horizontal = 12.dp).testTag("timerPill"), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Filled.Timer, contentDescription = "Timer", tint = accent, modifier = Modifier.size(h * 0.6f))
+        Spacer(Modifier.weight(1f))
+        Text(clock, style = text.copy(color = accent, fontSize = 17.sp, fontWeight = FontWeight.Bold), modifier = Modifier.testTag("timerClock"))
+    }
+}
+
+@Composable
+private fun TimerCard(t: IslandContent.Timer, accent: Color, fg: Color, text: TextStyle) {
+    val clock = rememberClock(until = t.endsAt)
+    Column(Modifier.width(300.dp).padding(14.dp).testTag("timerCard")) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.Timer, contentDescription = null, tint = accent, modifier = Modifier.size(30.dp))
+            Spacer(Modifier.width(10.dp))
+            Text(t.title, style = text.copy(fontWeight = FontWeight.Bold), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text(clock, style = text.copy(color = accent, fontSize = 26.sp, fontWeight = FontWeight.Bold))
+        }
+        ButtonsRow(t.buttons, fg, text)
+    }
+}
+
+@Composable
+private fun AlarmCard(a: IslandContent.Alarm, accent: Color, fg: Color, text: TextStyle) {
+    Column(Modifier.width(340.dp).padding(14.dp).testTag("alarmCard")) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.Alarm, contentDescription = null, tint = accent, modifier = Modifier.size(34.dp))
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(a.title, style = text.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (a.text.isNotBlank()) Text(a.text, style = text.copy(fontSize = 13.sp, color = fg.copy(alpha = 0.75f)), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        ButtonsRow(a.buttons, fg, text)
     }
 }
 
