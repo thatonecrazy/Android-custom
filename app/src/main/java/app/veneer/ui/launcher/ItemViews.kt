@@ -57,6 +57,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -203,6 +204,10 @@ private fun IconImage(bitmap: ImageBitmap?, size: Dp, modifier: Modifier) {
     }
     Canvas(modifier.size(size).graphicsLayer { scaleX = pop.value; scaleY = pop.value }) {
         val dst = IntSize(this.size.width.roundToInt().coerceAtLeast(1), this.size.height.roundToInt().coerceAtLeast(1))
+        // Until the icon is ready: a soft rounded square in its place, so the screen never shows a hole.
+        if (current == null && previous == null) {
+            drawRoundRect(Color.White.copy(alpha = 0.18f), cornerRadius = CornerRadius(this.size.minDimension * 0.28f))
+        }
         previous?.let { drawImage(it, dstSize = dst, alpha = 1f - fade.value, filterQuality = FilterQuality.Medium) }
         current?.let { drawImage(it, dstSize = dst, alpha = fade.value, filterQuality = FilterQuality.Medium) }
     }

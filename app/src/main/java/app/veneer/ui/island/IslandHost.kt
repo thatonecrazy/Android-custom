@@ -39,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -146,7 +147,7 @@ fun IslandHost() {
             }
         }
         ContextCompat.registerReceiver(context, receiver, IntentFilter(Intent.ACTION_POWER_CONNECTED), ContextCompat.RECEIVER_NOT_EXPORTED)
-        onDispose { context.unregisterReceiver(receiver) }
+        onDispose { runCatching { context.unregisterReceiver(receiver) } }
     }
 
     // Only music changes the island; a video leaves it as it is. The open card stays while paused.
@@ -318,6 +319,8 @@ fun IslandHost() {
             IslandAction.Nothing -> Unit
         }
     }
+    // Nothing showing (a full screen app, if that's what you chose): no tap stops at the island's window.
+    if (content == null) SideEffect { IslandRunner.touchArea.value = emptyList() }
     IslandView(
         config, accent, content, alarm,
         font = font,
@@ -338,6 +341,7 @@ fun IslandHost() {
         onLongPress = { perform(config.longPressAction) },
         // A swipe down opens the quick actions from any state, even during music or charging.
         onSwipeDown = { if (config.quickActions && !sideways) IslandPanel.open.value = true },
+        onTouchArea = { IslandRunner.touchArea.value = it },
     )
 }
 
@@ -388,7 +392,7 @@ private fun rememberNextAlarm(enabled: Boolean): State<String?> {
         }
         val filter = IntentFilter(AlarmManager.ACTION_NEXT_ALARM_CLOCK_CHANGED).apply { addAction(Intent.ACTION_TIME_TICK) }
         ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
-        onDispose { context.unregisterReceiver(receiver) }
+        onDispose { runCatching { context.unregisterReceiver(receiver) } }
     }
     return state
 }

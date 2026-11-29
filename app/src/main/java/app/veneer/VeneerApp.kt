@@ -2,11 +2,13 @@ package app.veneer
 
 import android.app.Application
 import android.content.Context
+import android.os.Looper
 import app.veneer.apps.AppsRepository
 import app.veneer.data.StateStore
 import app.veneer.fonts.FontManager
 import app.veneer.icons.IconPackManager
 import app.veneer.icons.IconProvider
+import app.veneer.system.CrashGuard
 import app.veneer.system.IslandRunner
 import app.veneer.system.IslandStatus
 import app.veneer.system.NotificationDotsService
@@ -44,20 +46,41 @@ class VeneerApp : Application() {
     /** Lyrics for the island's music card, kept on the phone once found. */
     val lyrics: LyricsRepository by lazy { LyricsRepository(File(filesDir, "lyrics")) }
 
+    private var extrasStarted = false
+
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(base)
+        // First of all, even before Android starts the app's content providers: crashes are saved,
+        // and crashing twice right after starting means Safe Mode next time.
+        CrashGuard.install(this)
+    }
+
     override fun onCreate() {
         super.onCreate()
         store = StateStore(File(filesDir, "launcher.json"), scope)
         apps = AppsRepository(this, scope)
         icons = IconProvider(this, IconPackManager(this))
         fonts = FontManager(this)
-        shuffler = WallpaperShuffler(this, store, scope).also { it.start() }
+        shuffler = WallpaperShuffler(this, store, scope)
         weather = WeatherRepository(this, store)
         scope.launch {
             apps.packageChanges.collect { icons.onPackageChanged(it) }
         }
-        // The island comes back whenever the app's process starts: after a reboot, an update, or being closed.
         IslandStatus.load(this)
-        IslandRunner.start(this)
+        if (!CrashGuard.safeMode) startExtras()
+    }
+
+    /** Everything Safe Mode leaves off: the island, wallpaper shuffle and reconnecting notification access. */
+    fun startExtras() {
+        if (extrasStarted) return
+        extrasStarted = true
+        shuffler.start()
+        // The island comes back whenever the app's process starts: after a reboot, an update, or being
+        // closed. It goes up once the main thread has a moment, so the home screen draws first.
+        Looper.getMainLooper().queue.addIdleHandler {
+            IslandRunner.start(this)
+            false
+        }
         scope.launch {
             // Android usually connects notification access by itself within a moment; if not, ask it to.
             delay(4_000)

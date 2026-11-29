@@ -15,6 +15,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import app.veneer.apps.AppKey
+import app.veneer.system.CrashGuard
 import app.veneer.ui.launcher.HomeController
 import app.veneer.ui.launcher.LauncherActions
 import app.veneer.ui.launcher.LauncherRoot
@@ -35,6 +36,9 @@ class MainActivity : ComponentActivity(), LauncherActions {
     /** The stack the pending widget goes into, or -1 for the home screen. */
     private var pendingStack = -1L
 
+    /** Started in Safe Mode: only the Safe Mode screen, none of the home screen. */
+    private var safe = false
+
     private val bindWidget = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val id = pendingWidgetId
         if (id == -1) return@registerForActivityResult
@@ -49,6 +53,11 @@ class MainActivity : ComponentActivity(), LauncherActions {
         )
         super.onCreate(savedInstanceState)
         if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
+        if (CrashGuard.safeMode) {
+            safe = true
+            setContentView(SafeModeScreen.create(this) { tryNormalMode() })
+            return
+        }
         pendingWidgetId = savedInstanceState?.getInt(KEY_PENDING_WIDGET, -1) ?: -1
         pendingStack = savedInstanceState?.getLong(KEY_PENDING_STACK, -1L) ?: -1L
         widgetHost = WidgetHost(this)
@@ -60,19 +69,29 @@ class MainActivity : ComponentActivity(), LauncherActions {
         setContent { LauncherRoot(controller, this) }
     }
 
+    /** Leaves Safe Mode: the island and the rest start again, and the home screen replaces the Safe Mode screen. */
+    private fun tryNormalMode() {
+        CrashGuard.leaveSafeMode(this)
+        veneer.startExtras()
+        recreate()
+    }
+
     override fun onStart() {
         super.onStart()
+        if (safe) return
         widgetHost.startListening()
     }
 
     override fun onStop() {
         super.onStop()
+        if (safe) return
         widgetHost.stopListening()
         controller.cancelDrag()
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        if (safe) return
         widgetHost.clearViews()
     }
 
@@ -84,6 +103,7 @@ class MainActivity : ComponentActivity(), LauncherActions {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (safe) return
         if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_HOME)) {
             val alreadyOnHome = hasWindowFocus() &&
                 (intent.flags and Intent.FLAG_ACTIVITY_BROUGHT_TO_FRONT) != Intent.FLAG_ACTIVITY_BROUGHT_TO_FRONT
@@ -142,6 +162,7 @@ class MainActivity : ComponentActivity(), LauncherActions {
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (safe) return
         if (requestCode == REQ_CONFIGURE) {
             val id = pendingWidgetId
             if (id == -1) return

@@ -35,6 +35,7 @@ import androidx.compose.ui.test.performScrollTo
 import app.veneer.system.NotificationDotsService
 import app.veneer.system.IslandStatus
 import app.veneer.system.IslandMode
+import app.veneer.system.IslandRunner
 import org.robolectric.shadows.ShadowSettings
 import android.provider.Settings
 import androidx.lifecycle.Lifecycle
@@ -605,9 +606,11 @@ class ScreensTest {
         IslandStatus.notificationReceived(app, "Messages")
         IslandStatus.shown(app, "Notification from Messages")
         app.store.update { it.copy(island = it.island.copy(enabled = true)) }
+        IslandRunner.ownRecomposer = false
         try {
             islandSettingsScreens()
         } finally {
+            IslandRunner.ownRecomposer = true
             NotificationDotsService.connected.value = false
             ShadowSettings.setCanDrawOverlays(false)
         }

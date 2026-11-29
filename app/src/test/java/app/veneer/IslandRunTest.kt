@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.graphics.Rect
+import android.os.Looper
 import android.os.Process
 import android.provider.Settings
 import android.service.notification.StatusBarNotification
@@ -71,6 +72,8 @@ class IslandRunTest {
     fun setUp() {
         app = ApplicationProvider.getApplicationContext()
         app.updater.autoCheck = false
+        // The island follows the Compose test rule's clock (IslandWindowOnPhoneTest covers its own recomposer).
+        IslandRunner.ownRecomposer = false
         IslandRunner.start(app)
         IslandOngoing.clear()
         NotificationDotsService.connected.value = false
@@ -88,14 +91,19 @@ class IslandRunTest {
 
     @After
     fun tearDown() {
+        IslandRunner.ownRecomposer = true
         ShadowSettings.setCanDrawOverlays(false)
         app.store.update { it.copy(island = it.island.copy(enabled = false)) }
         settle()
     }
 
+    /** True while a test has a screen open, so Compose always has something to wait for. */
+    private var screenOpen = false
+
     private fun settle() {
         repeat(5) {
-            compose.waitForIdle()
+            // With no island window and no screen there's nothing for Compose to wait for; just let the main thread run.
+            if (!screenOpen && islandWindows().isEmpty()) shadowOf(Looper.getMainLooper()).idle() else compose.waitForIdle()
             Thread.sleep(30)
         }
     }
@@ -361,6 +369,7 @@ class IslandRunTest {
         app.store.update { it.copy(island = it.island.copy(enabled = true)) }
         ShadowSettings.setCanDrawOverlays(false)
         val intent = Intent(app, CustomizeActivity::class.java).putExtra(CustomizeActivity.EXTRA_SECTION, "island")
+        screenOpen = true
         ActivityScenario.launch<CustomizeActivity>(intent).use {
             settle()
             compose.onNodeWithTag("warningOverlay").assertExists()

@@ -199,6 +199,7 @@ fun IslandScreen(state: LauncherState, apps: List<AppEntry>, onBack: () -> Unit)
     }
     val listening by NotificationDotsService.connected.collectAsState()
     val mode by IslandRunner.mode.collectAsState()
+    val failure by IslandRunner.failure.collectAsState()
     val lastNotification by IslandStatus.lastNotification.collectAsState()
     val lastShown by IslandStatus.lastShown.collectAsState()
     // Access is on but Android hasn't connected Veneer: ask it to, and say what to do if it still doesn't.
@@ -297,6 +298,16 @@ fun IslandScreen(state: LauncherState, apps: List<AppEntry>, onBack: () -> Unit)
                 ) { openOverlaySettings() }
             }
         }
+        failure?.let { error ->
+            item {
+                WarningCard(
+                    "The island stopped after an error",
+                    "Veneer kept running and took the island off the screen. What went wrong: $error. The full details are in Customize → Last crash.",
+                    "Try again",
+                    tag = "warningFailed",
+                ) { IslandRunner.retry() }
+            }
+        }
         if (!access) {
             item {
                 WarningCard(
@@ -324,6 +335,7 @@ fun IslandScreen(state: LauncherState, apps: List<AppEntry>, onBack: () -> Unit)
                 reconnecting = reconnect == Reconnect.Trying,
                 running = if (!config.enabled) null else mode,
                 enabled = config.enabled,
+                failed = failure != null,
                 lastNotification = lastNotification,
                 lastShown = lastShown,
             )
@@ -627,6 +639,7 @@ private fun StatusPanel(
     reconnecting: Boolean,
     running: IslandMode?,
     enabled: Boolean,
+    failed: Boolean,
     lastNotification: IslandStatus.Stamp?,
     lastShown: IslandStatus.Stamp?,
 ) {
@@ -648,6 +661,7 @@ private fun StatusPanel(
             "Island service running",
             when {
                 running != null -> "Yes, ${running.label}"
+                failed -> "No, it stopped after an error"
                 !enabled -> "No, the island is off"
                 else -> "No"
             },

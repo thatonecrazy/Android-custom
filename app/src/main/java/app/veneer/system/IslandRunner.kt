@@ -8,15 +8,21 @@ import android.content.Context
 import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.Region
 import android.hardware.display.DisplayManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.Display
 import android.view.Gravity
 import android.view.Surface
 import android.view.WindowInsets
 import android.view.WindowManager
-import androidx.compose.ui.platform.ComposeView
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.platform.AbstractComposeView
+import androidx.compose.ui.platform.createLifecycleAwareWindowRecomposer
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.ViewModelStore
@@ -30,6 +36,7 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import app.veneer.VeneerApp
 import app.veneer.data.IslandConfig
 import app.veneer.ui.island.IslandHost
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -123,7 +130,9 @@ internal fun findCamera(cutout: List<Rect>, rotation: Int, screenW: Int, screenH
  */
 @SuppressLint("StaticFieldLeak") // the app itself and, while it's connected, Veneer's accessibility service; both let go of in time
 object IslandRunner {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    /** Anything that goes wrong in here stops the island, never Veneer. */
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, e -> failed(e) })
+    private val main = Handler(Looper.getMainLooper())
     private var app: VeneerApp? = null
     private var accessibility: AccessibilityService? = null
     private var window: IslandWindow? = null
@@ -143,12 +152,36 @@ object IslandRunner {
     /** Goes up whenever something the island depends on may have changed (a permission, the rotation). */
     private val checks = MutableStateFlow(0)
 
-    /** Starts watching the island's settings. Safe to call any number of times. */
+    private val _failure = MutableStateFlow<String?>(null)
+
+    /**
+     * Set when the island stopped after an error: what went wrong, in one line. The island stays
+     * off until [retry], and Veneer itself keeps running. The full details are under Last crash.
+     */
+    val failure: StateFlow<String?> = _failure.asStateFlow()
+
+    /** Where the island can be touched, in its window: the island, the alarm bubble and the drop-down. */
+    internal val touchArea = MutableStateFlow<List<androidx.compose.ui.geometry.Rect>>(emptyList())
+
+    /** For tests: what the island's window shows instead of the island. */
+    @Volatile
+    internal var contentForTest: (@Composable () -> Unit)? = null
+
+    /**
+     * The island gets a recomposer of its own, so an error while it updates stops only the island.
+     * Tests that drive the island with the Compose test rule's clock turn this off.
+     */
+    @Volatile
+    internal var ownRecomposer = true
+
+    /** Starts watching the island's settings. Safe to call any number of times. Does nothing in Safe Mode. */
     fun start(app: VeneerApp) {
+        if (CrashGuard.safeMode) return
         if (this.app === app) return
         // A new app instance (only ever in tests): drop everything tied to the old one.
         watchJob?.cancel()
-        window?.hide()
+        watchJob = null
+        runCatching { window?.hide() }
         window = null
         _mode.value = null
         accessibility = null
@@ -164,10 +197,51 @@ object IslandRunner {
             @Deprecated("Deprecated in Java")
             override fun onLowMemory() = Unit
         })
+        _failure.value = null
+        watch(app)
+    }
+
+    /** Follows the island's settings and whatever it depends on, putting the island up or taking it down. */
+    private fun watch(app: VeneerApp) {
         watchJob = scope.launch {
             combine(app.store.state.map { it.island }.distinctUntilChanged(), checks) { config, _ -> config }
                 .collect { apply(it) }
         }
+    }
+
+    /**
+     * Something in the island failed. It comes off the screen, the error is saved under Last crash,
+     * and Veneer keeps running; the island stays off until it's tried again from its settings.
+     */
+    internal fun failed(error: Throwable) {
+        if (_failure.value != null) return
+        _failure.value = "${error.javaClass.simpleName}: ${error.message.orEmpty()}".take(200)
+        CrashGuard.recordError("The island stopped after an error (Veneer kept running)", error)
+        // Not in the middle of drawing or touch handling: right after.
+        main.post {
+            runCatching { window?.hide() }
+            window = null
+            _mode.value = null
+            touchArea.value = emptyList()
+        }
+    }
+
+    /** For tests: forget the app and take the island down, as a fresh start of Veneer would find it. */
+    internal fun resetForTest() {
+        watchJob?.cancel()
+        watchJob = null
+        runCatching { window?.hide() }
+        window = null
+        _mode.value = null
+        app = null
+    }
+
+    /** Tries the island again after it stopped with an error. */
+    fun retry() {
+        _failure.value = null
+        val app = app ?: return
+        if (watchJob?.isActive != true) watch(app)
+        recheck()
     }
 
     /** Looks again at what the island needs, e.g. after coming back from Android's settings. */
@@ -177,6 +251,7 @@ object IslandRunner {
 
     /** The accessibility service connected: the island moves above the status bar. */
     fun attachAccessibility(service: AccessibilityService) {
+        if (CrashGuard.safeMode) return
         accessibility = service
         (service.applicationContext as? VeneerApp)?.let { start(it) }
         recheck()
@@ -205,8 +280,17 @@ object IslandRunner {
     fun canDrawOverlays(context: Context): Boolean = runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
 
     private fun apply(config: IslandConfig) {
+        try {
+            applyNow(config)
+        } catch (e: Throwable) {
+            failed(e)
+        }
+    }
+
+    private fun applyNow(config: IslandConfig) {
         val app = app ?: return
         val want = when {
+            _failure.value != null -> null
             !config.enabled -> null
             accessibility != null -> IslandMode.AboveStatusBar
             canDrawOverlays(app) -> IslandMode.AppOverlay
@@ -225,7 +309,7 @@ object IslandRunner {
             return
         }
         current?.hide()
-        val next = IslandWindow(if (want == IslandMode.AboveStatusBar) accessibility!! else app, want)
+        val next = IslandWindow(if (want == IslandMode.AboveStatusBar) accessibility!! else app, want) { failed(it) }
         if (next.show(config)) {
             window = next
             _mode.value = want
@@ -245,7 +329,7 @@ object IslandRunner {
  * top" window it sits over every app. It wraps the island tightly, so taps anywhere else go to
  * whatever is underneath.
  */
-internal class IslandWindow(base: Context, val mode: IslandMode) {
+internal class IslandWindow(base: Context, val mode: IslandMode, private val onError: (Throwable) -> Unit) {
     private val type = if (mode == IslandMode.AboveStatusBar) {
         WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
     } else {
@@ -269,34 +353,60 @@ internal class IslandWindow(base: Context, val mode: IslandMode) {
     private var view: IslandFrame? = null
     private var owner: OverlayOwner? = null
     private var panelJob: Job? = null
+    private var touchJob: Job? = null
+
+    /** False while nothing of the island is showing (hidden in a full screen app): then no tap stops at its window. */
+    private var touchable = true
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     var config: IslandConfig = IslandConfig()
         private set
 
+    @OptIn(ExperimentalComposeUiApi::class)
     fun show(next: IslandConfig): Boolean {
         config = next
         val o = OverlayOwner().also { it.start() }
-        val compose = ComposeView(context).apply {
+        val compose = IslandComposeView(context, onError)
+        val frame = IslandFrame(context).apply {
+            // Compose looks for these on the window's root view, which is this frame. With them only on
+            // the Compose view inside, the island crashed Veneer as soon as it was drawn (Veneer 2.1).
             setViewTreeLifecycleOwner(o)
             setViewTreeSavedStateRegistryOwner(o)
             setViewTreeViewModelStoreOwner(o)
-            setContent { IslandHost() }
-        }
-        val frame = IslandFrame(context).apply {
-            addView(compose)
+            onError = this@IslandWindow.onError
             // A tap anywhere else, or Back, closes the drop-down. The tap still reaches the app underneath.
             onOutside = { IslandPanel.tappedOutside() }
             onBack = { IslandPanel.close() }
             onFullScreen = { IslandRunner.fullScreen.value = it }
         }
+        compose.setViewTreeLifecycleOwner(o)
+        compose.setViewTreeSavedStateRegistryOwner(o)
+        compose.setViewTreeViewModelStoreOwner(o)
+        // The island's own recomposer: an error while it updates lands in onError instead of ending Veneer.
+        if (IslandRunner.ownRecomposer) {
+            val recomposer = frame.createLifecycleAwareWindowRecomposer(CoroutineExceptionHandler { _, e -> onError(e) }, o.lifecycle)
+            compose.setParentCompositionContext(recomposer)
+        }
+        touchable = true
         val added = runCatching { windows.addView(frame, params(next)) }.isSuccess
         if (!added) {
             o.stop()
             return false
         }
+        // The island itself is built once its window is on the screen, where an error in it can be caught.
+        frame.post { frame.addContent(compose) }
         view = frame
         owner = o
         panelJob = scope.launch { IslandPanel.open.collect { update(config) } }
+        touchJob = scope.launch {
+            IslandRunner.touchArea.collect { areas ->
+                frame.setTouchArea(areas)
+                val now = areas.isNotEmpty()
+                if (now != touchable) {
+                    touchable = now
+                    update(config)
+                }
+            }
+        }
         return true
     }
 
@@ -308,10 +418,12 @@ internal class IslandWindow(base: Context, val mode: IslandMode) {
     fun hide() {
         panelJob?.cancel()
         panelJob = null
+        touchJob?.cancel()
+        touchJob = null
         IslandPanel.close()
         view?.let { runCatching { windows.removeView(it) } }
         view = null
-        owner?.stop()
+        runCatching { owner?.stop() }
         owner = null
     }
 
@@ -334,7 +446,7 @@ internal class IslandWindow(base: Context, val mode: IslandMode) {
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             type,
-            islandWindowFlags(IslandPanel.open.value),
+            islandWindowFlags(IslandPanel.open.value, touchable),
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = placement.gravity
@@ -372,6 +484,26 @@ internal class IslandWindow(base: Context, val mode: IslandMode) {
         }
         val cutout = if (Build.VERSION.SDK_INT >= 29) runCatching { display.cutout?.boundingRects.orEmpty() }.getOrDefault(emptyList()) else emptyList()
         return Screen(size.x, size.y, rotation, statusBarRes, cutout)
+    }
+}
+
+/**
+ * The island's Compose view. Compose builds the island when the view is attached to its window;
+ * an error there goes to [onError], which takes the island down instead of Veneer.
+ */
+internal class IslandComposeView(context: Context, private val onError: (Throwable) -> Unit) : AbstractComposeView(context) {
+    @Composable
+    override fun Content() {
+        val forTest = IslandRunner.contentForTest
+        if (forTest != null) forTest() else IslandHost()
+    }
+
+    override fun onAttachedToWindow() {
+        try {
+            super.onAttachedToWindow()
+        } catch (e: Throwable) {
+            onError(e)
+        }
     }
 }
 

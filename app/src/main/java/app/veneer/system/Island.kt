@@ -1,6 +1,8 @@
 package app.veneer.system
 
 import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Region
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.widget.FrameLayout
@@ -46,24 +48,38 @@ object IslandPanel {
     }
 }
 
-/** The island window's flags: never steals taps meant for other apps, and hears about taps outside it. */
-internal fun islandWindowFlags(panelOpen: Boolean): Int {
+/**
+ * The island window's flags: never steals taps meant for other apps, and hears about taps outside
+ * it. While nothing of the island is showing ([touchable] false) no tap stops at its window at all.
+ */
+internal fun islandWindowFlags(panelOpen: Boolean, touchable: Boolean = true): Int {
     var flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
         WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
         WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
         WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
     // Only while the drop-down is open does the window take focus, so Back can close it.
     if (!panelOpen) flags = flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+    if (!touchable) flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
     return flags
 }
 
 /**
- * Holds the island's Compose view. Catches the two things Compose can't see on its own: a tap
- * outside the window (ACTION_OUTSIDE, from FLAG_WATCH_OUTSIDE_TOUCH) and the Back key.
+ * The root of the island's window, holding its Compose view. Catches the two things Compose can't
+ * see on its own: a tap outside the window (ACTION_OUTSIDE, from FLAG_WATCH_OUTSIDE_TOUCH) and the
+ * Back key. An error while the island is measured, laid out, drawn or touched goes to [onError],
+ * which takes the island down instead of Veneer.
  */
 internal class IslandFrame(context: Context) : FrameLayout(context) {
     var onOutside: (() -> Unit)? = null
     var onBack: (() -> Unit)? = null
+    var onError: ((Throwable) -> Unit)? = null
+    private var failed = false
+
+    private fun fail(e: Throwable) {
+        if (failed) return
+        failed = true
+        onError?.invoke(e)
+    }
 
     /** Told whether an app is full screen right now (the status bar hidden), for "Hide in full screen apps". */
     var onFullScreen: ((Boolean) -> Unit)? = null
@@ -85,12 +101,56 @@ internal class IslandFrame(context: Context) : FrameLayout(context) {
         }
     }
 
+    /** Adds the island's view. Compose builds the island right here, so an error while it does is caught. */
+    fun addContent(view: android.view.View) {
+        if (failed) return
+        try {
+            addView(view)
+        } catch (e: Throwable) {
+            fail(e)
+        }
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        if (failed) return setMeasuredDimension(1, 1)
+        try {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        } catch (e: Throwable) {
+            fail(e)
+            setMeasuredDimension(1, 1)
+        }
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        if (failed) return
+        try {
+            super.onLayout(changed, left, top, right, bottom)
+        } catch (e: Throwable) {
+            fail(e)
+        }
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        if (failed) return
+        try {
+            super.dispatchDraw(canvas)
+        } catch (e: Throwable) {
+            fail(e)
+        }
+    }
+
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         if (ev.actionMasked == MotionEvent.ACTION_OUTSIDE) {
             onOutside?.invoke()
             return true
         }
-        return super.dispatchTouchEvent(ev)
+        if (failed) return false
+        return try {
+            super.dispatchTouchEvent(ev)
+        } catch (e: Throwable) {
+            fail(e)
+            true
+        }
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -98,7 +158,25 @@ internal class IslandFrame(context: Context) : FrameLayout(context) {
             if (event.action == KeyEvent.ACTION_UP) onBack?.invoke()
             return true
         }
-        return super.dispatchKeyEvent(event)
+        return try {
+            super.dispatchKeyEvent(event)
+        } catch (e: Throwable) {
+            fail(e)
+            false
+        }
+    }
+
+    /**
+     * Only the island, its alarm bubble and the drop-down take taps; the see-through rest of the
+     * window (the room for its glow, the space beside the pill) lets them through. Android 14+.
+     */
+    fun setTouchArea(areas: List<androidx.compose.ui.geometry.Rect>) {
+        if (areas.isEmpty()) return
+        if (Build.VERSION.SDK_INT >= 34) {
+            val region = Region()
+            for (r in areas) region.union(android.graphics.Rect(r.left.toInt(), r.top.toInt(), kotlin.math.ceil(r.right).toInt(), kotlin.math.ceil(r.bottom).toInt()))
+            runCatching { rootSurfaceControl?.setTouchableRegion(region) }
+        }
     }
 }
 

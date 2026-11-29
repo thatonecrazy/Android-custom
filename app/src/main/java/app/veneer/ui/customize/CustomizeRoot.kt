@@ -49,6 +49,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Home
@@ -118,6 +119,7 @@ enum class Section(val id: String, val title: String, val subtitle: String, val 
     Wallpaper("wallpaper", "Wallpaper", "Your photos, gradients", Icons.Filled.Wallpaper, listOf(Vivid.Purple, Vivid.Pink)),
     Island("island", "Island", "A live pill at the top", Icons.Filled.Smartphone, listOf(Vivid.Violet, Vivid.Blue)),
     Backup("backup", "Backup", "Updates, saved looks", Icons.Filled.Backup, listOf(Vivid.Slate, Vivid.Blue)),
+    Crash("crash", "Last crash", "Error details to copy", Icons.Filled.BugReport, listOf(Vivid.Coral, Vivid.Slate)),
     ;
 
     val color: Color get() = colors.first()
@@ -196,6 +198,7 @@ fun CustomizeRoot(initialSection: String?, onFinish: () -> Unit) {
                         Section.Island -> IslandScreen(state, apps, back)
                         Section.Apps -> AppsScreen(state, apps, back) { editingAppId = it.key.id }
                         Section.Backup -> BackupScreen(state, back)
+                        Section.Crash -> LastCrashScreen(state, apps, back)
                     }
                 }
             }

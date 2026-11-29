@@ -19,8 +19,8 @@ android {
         applicationId = "app.veneer.launcher"
         minSdk = 26
         targetSdk = 37
-        versionCode = 13
-        versionName = "2.1"
+        versionCode = 14
+        versionName = "2.1.1"
     }
 
     signingConfigs {

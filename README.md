@@ -191,6 +191,18 @@ Veneer updates itself, so you never download APK files by hand after the first i
 
 Veneer reads the releases without a GitHub account, so this works while the repository is public. Apps like [Obtainium](https://github.com/ImranR98/Obtainium) can follow the same releases if you prefer.
 
+## If Veneer stops working
+
+Veneer is built so a bug can't lock you out of your phone:
+
+- **Safe Mode.** If Veneer crashes or freezes twice, each time within a minute of starting, the next start opens Safe Mode instead of the home screen, from the home button and from Veneer's icon alike. In Safe Mode the island is off, the screen says what happened, and it has three buttons: **Open default home app settings** (to switch to another home app), **Show crash details** (with a Copy button) and **Try normal mode again**.
+- **Last crash.** Every crash and freeze is saved on the phone. Customize → Last crash shows the latest one with a **Copy** button, so you can paste it into a message without a computer.
+- **The island can't take Veneer down.** If something goes wrong inside the island, only the island stops: the error is saved under Last crash, Customize → Island says so, and **Try again** brings it back.
+- **The home screen draws right away.** Your apps and icons load in the background; until an icon is ready, a soft placeholder holds its spot.
+- Veneer only asks to become your home app when you tap **Set as home app**, never on its own.
+
+To switch to another home app at any time: Settings → Apps → Default apps → Home app.
+
 ## Using it
 
 | Do this | To get |
@@ -215,7 +227,7 @@ Veneer reads the releases without a GitHub account, so this works while the repo
 Veneer asks for these only when you turn on the feature that needs them:
 
 - **Notification access** for notification dots, the music widget and the island's notifications, calls, timers and music (Android shares notifications and media sessions only with apps that have it).
-- **Appear on top** ("Display over other apps") for the island, so it can show over every app.
+- **Appear on top** ("Display over other apps") for the island, so it can show over every app. The island's window is only as big as the island and lets every tap around it through.
 - **Notifications** (Android 13 and newer) only for "Send test notification" in Island settings.
 - **Calendar** for the calendar agenda and "at a glance" widgets.
 - **Approximate location** for the weather widgets, if you'd rather not pick a city. Only a rough position (rounded to about 1 km) is sent to [Open-Meteo](https://open-meteo.com), a free weather service that needs no account. Without it, weather works from the city you choose.

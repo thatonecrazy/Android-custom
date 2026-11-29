@@ -73,6 +73,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -206,6 +210,22 @@ private fun IslandContent.isCard(): Boolean = when (this) {
 /** Room around the island for its glow, which would otherwise be cut off at the window's edge. */
 internal fun glowRoom(config: IslandConfig): Dp = if (config.glow) 14.dp else 0.dp
 
+/** Collects where the island's touchable parts are, and reports them when they change. */
+private class TouchAreas(private val report: ((List<Rect>) -> Unit)?) {
+    private val areas = LinkedHashMap<String, Rect>()
+    private var last: List<Rect>? = null
+
+    fun set(part: String, area: Rect?) {
+        if (report == null) return
+        if (area == null) areas.remove(part) else areas[part] = area
+        val now = areas.values.toList()
+        if (now != last) {
+            last = now
+            report(now)
+        }
+    }
+}
+
 /** Holds the last drop-down so it can fold away after the island stops asking for it. */
 private class PanelHolder {
     var panel: (@Composable () -> Unit)? = null
@@ -231,8 +251,11 @@ fun IslandView(
     onTap: () -> Unit = {},
     onLongPress: () -> Unit = {},
     onSwipeDown: () -> Unit = {},
+    /** Where the island can be touched in its window, so the window lets every other tap through. */
+    onTouchArea: ((List<Rect>) -> Unit)? = null,
 ) {
     if (content == null) return
+    val touch = remember(onTouchArea) { TouchAreas(onTouchArea) }
     val base = Color(config.background)
     val bg = base.copy(alpha = base.alpha * config.opacity.coerceIn(10, 100) / 100f)
     val fg = Color(config.content)
@@ -344,7 +367,8 @@ fun IslandView(
                         }
                     }
                     .testTag("islandBody")
-                    .animateContentSize(if (reduceMotion) snap() else spring<IntSize>(dampingRatio = 0.6f, stiffness = 900f)),
+                    .animateContentSize(if (reduceMotion) snap() else spring<IntSize>(dampingRatio = 0.6f, stiffness = 900f))
+                    .onGloballyPositioned { touch.set("island", it.boundsInWindow()) },
             ) {
                 Column(Modifier.graphicsLayer { alpha = contentAlpha.value }) {
                     if (gap > 0.dp) Spacer(Modifier.height(gap))
@@ -365,8 +389,9 @@ fun IslandView(
             }
             if (showBubble) {
                 Spacer(Modifier.width(6.dp))
+                DisposableEffect(touch) { onDispose { touch.set("bubble", null) } }
                 Box(
-                    Modifier.size(h).clip(bubbleShape).background(bg)
+                    Modifier.size(h).onGloballyPositioned { touch.set("bubble", it.boundsInWindow()) }.clip(bubbleShape).background(bg)
                         .then(if (config.outline) Modifier.border(1.5.dp, line.copy(alpha = 0.9f), bubbleShape) else Modifier),
                     contentAlignment = Alignment.Center,
                 ) { Icon(Icons.Filled.Alarm, contentDescription = "Alarm at $alarm", tint = accent, modifier = Modifier.size(h * 0.62f)) }
@@ -384,7 +409,8 @@ fun IslandView(
             exit = if (reduceMotion) ExitTransition.None else
                 shrinkVertically(tween(200), shrinkTowards = Alignment.Top) + fadeOut(tween(140)),
         ) {
-            Box(Modifier.padding(8.dp)) { holder.panel?.invoke() }
+            DisposableEffect(touch) { onDispose { touch.set("panel", null) } }
+            Box(Modifier.padding(8.dp).onGloballyPositioned { touch.set("panel", it.boundsInWindow()) }) { holder.panel?.invoke() }
         }
     }
     val room = Modifier.padding(glowRoom(config))
