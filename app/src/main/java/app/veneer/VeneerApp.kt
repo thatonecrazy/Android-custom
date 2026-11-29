@@ -10,6 +10,7 @@ import app.veneer.icons.IconPackManager
 import app.veneer.icons.IconProvider
 import app.veneer.system.CrashGuard
 import app.veneer.system.IslandRunner
+import app.veneer.system.LockPlayer
 import app.veneer.system.IslandStatus
 import app.veneer.system.NotificationDotsService
 import app.veneer.system.WallpaperShuffler
@@ -75,6 +76,8 @@ class VeneerApp : Application() {
         if (extrasStarted) return
         extrasStarted = true
         shuffler.start()
+        // The lock screen player waits for the screen to turn off while music plays.
+        LockPlayer.start(this)
         // The island comes back whenever the app's process starts: after a reboot, an update, or being
         // closed. It goes up once the main thread has a moment, so the home screen draws first.
         Looper.getMainLooper().queue.addIdleHandler {
@@ -82,9 +85,12 @@ class VeneerApp : Application() {
             false
         }
         scope.launch {
-            // Android usually connects notification access by itself within a moment; if not, ask it to.
+            // Android usually connects notification access by itself within a moment; if not, ask it to,
+            // and if that doesn't do it either, switch the listener off and on so Android connects it again.
             delay(4_000)
             NotificationDotsService.rebindIfNeeded(this@VeneerApp)
+            delay(6_000)
+            NotificationDotsService.reconnectIfNeeded(this@VeneerApp)
         }
     }
 }

@@ -73,6 +73,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import app.veneer.data.QuickTile
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Slider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -140,6 +144,13 @@ sealed class IslandContent {
         val controls: MusicControls? = null,
         /** The lyrics part of the open card; null when lyrics are off. */
         val lyrics: LyricsView? = null,
+        /** Where the song is and how long it is, for the open card's progress bar (0 when unknown). */
+        val positionMs: Long = 0L,
+        val durationMs: Long = 0L,
+        /** Quick settings in the open card; null hides them (on the lock screen). */
+        val tiles: List<IslandTile>? = null,
+        /** A line under the quick settings, such as what a setting needs first. */
+        val message: PanelMessage? = null,
     ) : IslandContent()
 
     /** A call: ringing (a card with its buttons), or going on (a pill with the time, a card when expanded). */
@@ -158,6 +169,9 @@ sealed class IslandContent {
     /** An alarm or a finished timer ringing now, with its Snooze and Dismiss buttons. */
     data class Alarm(val title: String, val text: String, val buttons: List<IslandButtonView>) : IslandContent()
 }
+
+/** A quick setting in the open music card, and what tapping it does. */
+class IslandTile(val tile: QuickTile, val on: Boolean?, val onClick: () -> Unit)
 
 class MusicControls(
     val previous: () -> Unit,
@@ -251,6 +265,8 @@ fun IslandView(
     onTap: () -> Unit = {},
     onLongPress: () -> Unit = {},
     onSwipeDown: () -> Unit = {},
+    /** A swipe up on the island: folds an open card back to the pill. */
+    onSwipeUp: () -> Unit = {},
     /** Where the island can be touched in its window, so the window lets every other tap through. */
     onTouchArea: ((List<Rect>) -> Unit)? = null,
 ) {
@@ -325,7 +341,7 @@ fun IslandView(
                     .clip(shape)
                     .background(bg)
                     .then(if (config.outline) Modifier.border(1.5.dp, line.copy(alpha = 0.9f), shape) else Modifier)
-                    .pointerInput(onTap, onSwipeDown, onLongPress) {
+                    .pointerInput(onTap, onSwipeDown, onSwipeUp, onLongPress) {
                         val swipe = 20.dp.toPx()
                         val holdFor = viewConfiguration.longPressTimeoutMillis
                         awaitEachGesture {
@@ -355,6 +371,12 @@ fun IslandView(
                                     swiped = true
                                     change.consume()
                                     onSwipeDown()
+                                }
+                                // A swipe up folds an open card back to the pill.
+                                if (!swiped && !change.isConsumed && delta.y < -swipe && abs(delta.y) > abs(delta.x)) {
+                                    swiped = true
+                                    change.consume()
+                                    onSwipeUp()
                                 }
                                 if (delta.getDistance() > viewConfiguration.touchSlop) moved = true
                                 if (!change.pressed) {
@@ -684,9 +706,14 @@ private fun MusicCard(m: IslandContent.Music, accent: Color, fg: Color, text: Te
             val lyrics = m.lyrics
             if (lyrics?.open == true) {
                 Spacer(Modifier.height(10.dp))
-                LyricsPane(lyrics, fg, text, reduceMotion) { controls?.seekTo?.invoke(it) }
+                LyricsPane(lyrics, fg, text, reduceMotion, Modifier.fillMaxWidth().height(210.dp)) { controls?.seekTo?.invoke(it) }
             }
-            Spacer(Modifier.height(8.dp))
+            if (m.durationMs > 0) {
+                Spacer(Modifier.height(6.dp))
+                SongProgress(m.positionMs, m.durationMs, accent, fg, text) { controls?.seekTo?.invoke(it) }
+            } else {
+                Spacer(Modifier.height(8.dp))
+            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { controls?.previous?.invoke() }) { Icon(Icons.Filled.SkipPrevious, "Previous", tint = fg, modifier = Modifier.size(30.dp)) }
                 IconButton(onClick = { controls?.playPause?.invoke() }, modifier = Modifier.testTag("playPause")) {
@@ -706,14 +733,72 @@ private fun MusicCard(m: IslandContent.Music, accent: Color, fg: Color, text: Te
                     )
                 }
             }
+            val tiles = m.tiles
+            if (tiles != null) {
+                Spacer(Modifier.height(6.dp))
+                Row(Modifier.fillMaxWidth().testTag("cardTiles"), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    val grey = fg.copy(alpha = 0.18f).compositeOver(Color.Black)
+                    tiles.forEach { t ->
+                        QuickTileButton(t.tile, t.on, accent, fg, grey, text.copy(fontSize = 11.sp, textAlign = TextAlign.Center), reduceMotion, t.onClick)
+                    }
+                }
+            }
+            m.message?.let { msg ->
+                Row(Modifier.fillMaxWidth().padding(top = 4.dp).testTag("cardMessage"), verticalAlignment = Alignment.CenterVertically) {
+                    Text(msg.text, style = text.copy(fontSize = 12.sp, color = fg.copy(alpha = 0.85f)), modifier = Modifier.weight(1f))
+                    val button = msg.button
+                    val onButton = msg.onButton
+                    if (button != null && onButton != null) {
+                        Text(
+                            button,
+                            style = text.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold, color = readableOn(accent)),
+                            modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(accent).clickable { onButton() }.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            }
         }
     }
 }
 
+/** Where the song is: a bar you can drag to move through it, with the time so far and its length. */
+@Composable
+private fun SongProgress(positionMs: Long, durationMs: Long, accent: Color, fg: Color, text: TextStyle, onSeek: (Long) -> Unit) {
+    var dragging by remember { mutableStateOf<Float?>(null) }
+    val fraction = dragging ?: (positionMs.toFloat() / durationMs).coerceIn(0f, 1f)
+    Column(Modifier.fillMaxWidth().testTag("songProgress")) {
+        Slider(
+            value = fraction,
+            onValueChange = { dragging = it },
+            onValueChangeFinished = {
+                dragging?.let { onSeek((it * durationMs).toLong()) }
+                dragging = null
+            },
+            colors = SliderDefaults.colors(thumbColor = fg, activeTrackColor = accent, inactiveTrackColor = fg.copy(alpha = 0.25f)),
+            modifier = Modifier.fillMaxWidth().height(28.dp).testTag("songSlider"),
+        )
+        Row(Modifier.fillMaxWidth()) {
+            val small = text.copy(fontSize = 11.sp, color = fg.copy(alpha = 0.75f))
+            Text(songTime(dragging?.let { (it * durationMs).toLong() } ?: positionMs), style = small, modifier = Modifier.testTag("songTime"))
+            Spacer(Modifier.weight(1f))
+            Text(songTime(durationMs), style = small, modifier = Modifier.testTag("songLength"))
+        }
+    }
+}
+
+/** "3:07", or "1:02:45" for something over an hour. */
+internal fun songTime(ms: Long): String {
+    val total = (ms / 1000).coerceAtLeast(0)
+    val h = total / 3600
+    val m = (total % 3600) / 60
+    val sec = total % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%d:%02d".format(m, sec)
+}
+
 /** Lyrics, or a message about them. Timed lyrics follow the song; tap a line to jump there. */
 @Composable
-private fun LyricsPane(view: LyricsView, fg: Color, text: TextStyle, reduceMotion: Boolean, onSeek: (Long) -> Unit) {
-    Box(Modifier.fillMaxWidth().height(210.dp).testTag("lyrics"), contentAlignment = Alignment.Center) {
+internal fun LyricsPane(view: LyricsView, fg: Color, text: TextStyle, reduceMotion: Boolean, modifier: Modifier = Modifier, onSeek: (Long) -> Unit) {
+    Box(modifier.testTag("lyrics"), contentAlignment = Alignment.Center) {
         val note = text.copy(color = fg.copy(alpha = 0.8f), textAlign = TextAlign.Center)
         when (val s = view.state) {
             LyricsState.Loading -> Text("Looking for lyrics...", style = note)
@@ -729,7 +814,7 @@ private fun LyricsList(lyrics: Lyrics, positionMs: Long, fg: Color, text: TextSt
     val list = rememberLazyListState()
     val current = if (lyrics.synced) LrcParser.currentIndex(lyrics.lines, positionMs + 150) else -1
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val pad = if (lyrics.synced) maxHeight / 2 - 14.dp else 8.dp
+        val pad = if (lyrics.synced) (maxHeight / 2 - 14.dp).coerceAtLeast(0.dp) else 8.dp
         LazyColumn(state = list, contentPadding = PaddingValues(vertical = pad), modifier = Modifier.fillMaxSize()) {
             itemsIndexed(lyrics.lines) { i, line ->
                 val isCurrent = i == current

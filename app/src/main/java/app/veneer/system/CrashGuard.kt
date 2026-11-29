@@ -98,13 +98,13 @@ object CrashGuard {
             if (Build.VERSION.SDK_INT >= 30) runCatching { readExitReasons(app, p) }
             var safe = p.getBoolean(KEY_SAFE, false)
             val failures = longs(p, KEY_FAILURES)
-            val edit = p.edit()
-            if (!safe && failures.count { startedAt - it in 0..LOOP_WINDOW_MS } >= 2) {
-                safe = true
-                edit.putBoolean(KEY_SAFE, true).putString(KEY_FAILURES, "")
+            val loop = !safe && failures.count { startedAt - it in 0..LOOP_WINDOW_MS } >= 2
+            if (loop) safe = true
+            // Written right away: if this start crashes too, the next one still has to know.
+            p.edit(commit = true) {
+                if (loop) putBoolean(KEY_SAFE, true).putString(KEY_FAILURES, "")
+                putString(KEY_STARTS, (longs(p, KEY_STARTS) + startedAt).takeLast(12).joinToString(","))
             }
-            edit.putString(KEY_STARTS, (longs(p, KEY_STARTS) + startedAt).takeLast(12).joinToString(","))
-            edit.commit()
             safeMode = safe
             if (!safe && !Build.FINGERPRINT.startsWith("robolectric")) startWatchdog()
         } catch (_: Throwable) {

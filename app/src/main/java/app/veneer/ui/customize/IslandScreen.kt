@@ -128,6 +128,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -181,10 +182,12 @@ fun IslandScreen(state: LauncherState, apps: List<AppEntry>, onBack: () -> Unit)
     var overlay by remember { mutableStateOf(IslandRunner.canDrawOverlays(context)) }
     var access by remember { mutableStateOf(NotificationDotsService.isAllowed(context)) }
     var accessibility by remember { mutableStateOf(LockService.running) }
+    var restricted by remember { mutableStateOf(LockService.restrictedSettingsAllowed(context)) }
     fun look() {
         overlay = IslandRunner.canDrawOverlays(context)
         access = NotificationDotsService.isAllowed(context)
         accessibility = LockService.running
+        restricted = LockService.restrictedSettingsAllowed(context)
     }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         look()
@@ -211,6 +214,10 @@ fun IslandScreen(state: LauncherState, apps: List<AppEntry>, onBack: () -> Unit)
         }
         reconnect = Reconnect.Trying
         NotificationDotsService.rebind(context)
+        delay(5000)
+        if (NotificationDotsService.connected.value) return@LaunchedEffect
+        // Asking didn't do it: switch the listener off and on, which makes Android connect it again.
+        NotificationDotsService.reconnect(context)
         delay(5000)
         if (!NotificationDotsService.connected.value) reconnect = Reconnect.Failed
     }
@@ -286,6 +293,15 @@ fun IslandScreen(state: LauncherState, apps: List<AppEntry>, onBack: () -> Unit)
                     update { it.copy(enabled = on) }
                     if (on && !canRun) openOverlaySettings()
                 }
+            }
+        }
+        if (!accessibility) {
+            item {
+                AboveStatusBarSetup(
+                    restricted = restricted,
+                    onAppInfo = { LockService.openAppInfo(context) },
+                    onAccessibility = { LockService.openSettings(context) },
+                )
             }
         }
         if (!canRun) {
@@ -420,6 +436,27 @@ fun IslandScreen(state: LauncherState, apps: List<AppEntry>, onBack: () -> Unit)
             }
         }
 
+        item { SectionHeader("Lock screen") }
+        item {
+            SettingCard {
+                SwitchRow(
+                    "Lock screen player",
+                    config.lockPlayer,
+                    "While music plays, the full player is already on the lock screen when you turn the screen on. Only the music can be controlled until you unlock.",
+                    icon = Icons.Filled.MusicNote,
+                ) { on -> update { it.copy(lockPlayer = on) } }
+            }
+        }
+        if (config.lockPlayer && !overlay && !accessibility) {
+            item {
+                WarningCard(
+                    "The lock screen player needs a permission",
+                    "To open over the lock screen on its own, Veneer needs \"Appear on top\" or its accessibility service turned on.",
+                    "Allow",
+                    tag = "warningLockPlayer",
+                ) { openOverlaySettings() }
+            }
+        }
         item { SectionHeader("Music or video?") }
         item {
             SettingCard {
@@ -647,6 +684,11 @@ private fun StatusPanel(
     SettingCard(Modifier.testTag("statusPanel")) {
         Text("Status", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp))
         StatusLine("Appear on top permission", if (overlay) "Granted" else "Not granted", overlay)
+        StatusLine(
+            "Above the status bar",
+            if (running == IslandMode.AboveStatusBar) "Yes" else "No, turn on Veneer in Accessibility",
+            running == IslandMode.AboveStatusBar,
+        )
         StatusLine("Notification access", if (access) "Granted" else "Not granted", access)
         StatusLine(
             "Notification listener connected",
@@ -670,6 +712,74 @@ private fun StatusPanel(
         StatusLine("Last notification received", lastNotification?.let { stamp(context, it) } ?: "None yet", null)
         StatusLine("Last time the island was shown", lastShown?.let { stamp(context, it) } ?: "Never", null)
         Spacer(Modifier.height(6.dp))
+    }
+}
+
+/**
+ * Walks through turning on Veneer's accessibility service, the only way Android lets an app draw
+ * above the status bar: Samsung's status bar otherwise covers the island and takes its taps.
+ */
+@Composable
+private fun AboveStatusBarSetup(restricted: Boolean?, onAppInfo: () -> Unit, onAccessibility: () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .background(MaterialTheme.colorScheme.secondaryContainer)
+            .padding(16.dp)
+            .testTag("setupAboveStatusBar"),
+    ) {
+        val on = MaterialTheme.colorScheme.onSecondaryContainer
+        Text("Put the island above the status bar", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = on)
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "Samsung draws its status bar on top of other apps' windows, so it covers the island and takes your taps. " +
+                "Android lets only accessibility services draw above it, so turn on Veneer's. It reads nothing on your screen.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = on,
+        )
+        if (Build.VERSION.SDK_INT >= 33) {
+            SetupStep(
+                1, "Allow restricted settings",
+                if (restricted == true) "Done." else "Android blocks accessibility for apps installed from a file. Open App info, tap ⋮ at the top right, " +
+                    "then Allow restricted settings, and confirm with your PIN or fingerprint.",
+                done = restricted == true,
+                button = "Open App info",
+                tag = "stepRestricted",
+                onClick = onAppInfo,
+            )
+        }
+        SetupStep(
+            if (Build.VERSION.SDK_INT >= 33) 2 else 1, "Turn on Veneer in Accessibility",
+            "Open Installed apps, tap Veneer, turn it on and tap Allow. The island moves above the status bar right away.",
+            done = false,
+            button = "Open Accessibility",
+            tag = "stepAccessibility",
+            onClick = onAccessibility,
+        )
+    }
+}
+
+@Composable
+private fun SetupStep(number: Int, title: String, text: String, done: Boolean, button: String, tag: String, onClick: () -> Unit) {
+    val on = MaterialTheme.colorScheme.onSecondaryContainer
+    Column(Modifier.padding(top = 12.dp).testTag(tag)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(24.dp).clip(CircleShape).background(if (done) Color(0xFF22A55A) else on.copy(alpha = 0.15f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (done) Icon(Icons.Filled.Check, contentDescription = "Done", tint = Color.White, modifier = Modifier.size(16.dp))
+                else Text("$number", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = on)
+            }
+            Spacer(Modifier.width(10.dp))
+            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold, color = on)
+        }
+        Text(text, style = MaterialTheme.typography.bodyMedium, color = on, modifier = Modifier.padding(start = 34.dp, top = 2.dp))
+        if (!done) {
+            Button(onClick = onClick, modifier = Modifier.padding(start = 34.dp, top = 6.dp)) { Text(button) }
+        }
     }
 }
 

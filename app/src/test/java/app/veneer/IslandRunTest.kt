@@ -22,6 +22,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -177,6 +178,16 @@ class IslandRunTest {
         settle()
         assertEquals(1, islandWindows().size)
         assertEquals(IslandMode.AppOverlay, IslandRunner.mode.value)
+    }
+
+    @Test
+    fun reconnectingTheListenerLeavesItOn() {
+        // Access on, but Android never connected the listener: Veneer switches it off and on to get it connected.
+        Settings.Secure.putString(app.contentResolver, "enabled_notification_listeners", NotificationDotsService.component(app).flattenToString())
+        NotificationDotsService.connected.value = false
+        NotificationDotsService.reconnectIfNeeded(app)
+        val state = app.packageManager.getComponentEnabledSetting(NotificationDotsService.component(app))
+        assertTrue("never left switched off", state != android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED)
     }
 
     @Test
@@ -372,27 +383,36 @@ class IslandRunTest {
         screenOpen = true
         ActivityScenario.launch<CustomizeActivity>(intent).use {
             settle()
-            compose.onNodeWithTag("warningOverlay").assertExists()
-            compose.onNodeWithTag("warningAccess").assertExists()
-            compose.onNode(hasTestTag("status-Appear on top permission") and androidx.compose.ui.test.hasAnyDescendant(hasText("Not granted"))).assertExists()
-            compose.onNode(hasTestTag("status-Island service running") and androidx.compose.ui.test.hasAnyDescendant(hasText("No"))).assertExists()
-            compose.onNode(hasTestTag("status-Last notification received") and androidx.compose.ui.test.hasAnyDescendant(hasText("None yet"))).assertExists()
+            // The settings list only builds what's on screen: scroll each thing into view first.
+            fun shown(matcher: androidx.compose.ui.test.SemanticsMatcher) {
+                compose.onNode(androidx.compose.ui.test.hasScrollToIndexAction()).performScrollToNode(matcher)
+                compose.onNode(matcher).assertExists()
+            }
+            shown(hasTestTag("setupAboveStatusBar"))
+            shown(hasTestTag("warningOverlay"))
+            shown(hasTestTag("warningAccess"))
+            shown(hasTestTag("status-Appear on top permission") and androidx.compose.ui.test.hasAnyDescendant(hasText("Not granted")))
+            shown(hasTestTag("status-Island service running") and androidx.compose.ui.test.hasAnyDescendant(hasText("No")))
+            shown(hasTestTag("status-Last notification received") and androidx.compose.ui.test.hasAnyDescendant(hasText("None yet")))
             // The switch doesn't look on while the island can't run.
-            compose.onNode(hasText("Show the island")).assertExists()
+            shown(hasText("Show the island"))
             // Allowed: the warning goes, the island runs, and the panel says so.
             ShadowSettings.setCanDrawOverlays(true)
             IslandRunner.recheck()
             compose.mainClock.advanceTimeBy(1_200)
             settle()
             assertTrue(compose.onAllNodes(hasTestTag("warningOverlay")).fetchSemanticsNodes().isEmpty())
-            compose.onNode(hasTestTag("status-Island service running") and androidx.compose.ui.test.hasAnyDescendant(hasText("Yes, over your apps"))).assertExists()
-            // Access on, but Android never connects: after asking again, it says to turn it off and on.
+            shown(hasTestTag("status-Island service running") and androidx.compose.ui.test.hasAnyDescendant(hasText("Yes, over your apps")))
+            // Access on, but Android never connects: Veneer asks, then switches the listener off and on,
+            // and only if that doesn't work either does it say to turn access off and on.
             Settings.Secure.putString(app.contentResolver, "enabled_notification_listeners", NotificationDotsService.component(app).flattenToString())
             compose.mainClock.advanceTimeBy(1_200)
             settle()
             compose.mainClock.advanceTimeBy(5_500)
             settle()
-            compose.onNodeWithTag("warningReconnect").assertExists()
+            compose.mainClock.advanceTimeBy(5_500)
+            settle()
+            shown(hasTestTag("warningReconnect"))
         }
     }
 }

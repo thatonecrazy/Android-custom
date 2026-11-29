@@ -491,6 +491,7 @@ internal class IslandWindow(base: Context, val mode: IslandMode, private val onE
  * The island's Compose view. Compose builds the island when the view is attached to its window;
  * an error there goes to [onError], which takes the island down instead of Veneer.
  */
+@SuppressLint("ViewConstructor") // only ever made in code, never from a layout file
 internal class IslandComposeView(context: Context, private val onError: (Throwable) -> Unit) : AbstractComposeView(context) {
     @Composable
     override fun Content() {

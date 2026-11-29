@@ -63,6 +63,18 @@
             </intent-filter>
         </activity>
 
+        <!-- The full-size music player on the lock screen while music plays. Its own task, so it never
+             brings Veneer's home screen along, and it closes as soon as the phone is unlocked. -->
+        <activity
+            android:name=".LockPlayerActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleInstance"
+            android:showWhenLocked="true"
+            android:taskAffinity="app.veneer.lockplayer"
+            android:theme="@style/Theme.Veneer"
+            tools:targetApi="27" />
+
         <!-- Brings the island back after the phone restarts or Veneer updates. -->
         <receiver
             android:name=".system.IslandStartReceiver"

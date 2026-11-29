@@ -19,6 +19,7 @@ import app.veneer.system.SystemActions
 import app.veneer.system.Ongoing
 import app.veneer.system.IslandStatus
 import app.veneer.system.IslandRunner
+import app.veneer.system.LockPlayer
 import app.veneer.system.IslandOngoing
 import app.veneer.system.IslandEdge
 import app.veneer.system.IslandButton
@@ -171,11 +172,12 @@ fun IslandHost() {
         }
     }
     val controller = music?.controller
-    LaunchedEffect(lyricsOpen, controller) {
+    // Where the song is, for the open card's progress bar and the lyrics, kept up to date while either shows.
+    LaunchedEffect(open, lyricsOpen, controller) {
         if (controller == null) return@LaunchedEffect
-        while (lyricsOpen) {
+        while (open || lyricsOpen) {
             positionMs = currentPosition(controller)
-            delay(200)
+            delay(if (lyricsOpen) 200 else 500)
         }
     }
 
@@ -185,6 +187,35 @@ fun IslandHost() {
         quick.start()
         onDispose { quick.stop() }
     }
+    // The open music card's quick settings: their real state, kept up to date while the card is open.
+    // While the phone is locked they're hidden, so nothing but the music can be changed without unlocking.
+    val locked by LockPlayer.locked.collectAsState()
+    val lockPlayerShowing by LockPlayer.showing.collectAsState()
+    var cardTileState by remember { mutableStateOf<Map<QuickTile, Boolean?>>(emptyMap()) }
+    var cardMessage by remember { mutableStateOf<PanelMessage?>(null) }
+    LaunchedEffect(open, locked) {
+        if (!open || locked) {
+            cardMessage = null
+            return@LaunchedEffect
+        }
+        while (true) {
+            cardTileState = CARD_TILES.associateWith { quick.isOn(it) }
+            delay(1000)
+        }
+    }
+    fun cardTile(tile: QuickTile) {
+        when (val outcome = quick.tap(tile)) {
+            TileOutcome.Done -> cardTileState = cardTileState + (tile to quick.isOn(tile))
+            // Android's own panel opened for it: fold the card away so it's in view.
+            TileOutcome.Opened -> open = false
+            is TileOutcome.NeedsPermission -> cardMessage = PanelMessage(outcome.text, "Allow") {
+                runCatching { context.startActivity(Intent(outcome.intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                open = false
+            }
+            is TileOutcome.Failed -> cardMessage = PanelMessage(outcome.text)
+        }
+    }
+
     val panelOpen by IslandPanel.open.collectAsState()
     val panelShown = panelOpen && config.quickActions
     var panelState by remember { mutableStateOf(QuickPanelState(config.tiles, emptyMap(), 0.5f, false, 0.5f)) }
@@ -245,6 +276,8 @@ fun IslandHost() {
     val content: IslandContent? = when {
         // Full screen apps keep the whole screen, if that's what you chose.
         config.hideInFullScreen && fullScreen -> null
+        // The lock screen player is showing the music already.
+        lockPlayerShowing -> null
         ongoing is Ongoing.Call && ongoing.incoming -> IslandContent.Call(ongoing.name, true, null, ongoing.icon?.asImageBitmap(), buttons(ongoing.buttons))
         ongoing is Ongoing.Alarm -> IslandContent.Alarm(ongoing.title, ongoing.text, buttons(ongoing.buttons))
         p is Pop.Note -> IslandContent.Notification(p.app, p.title, p.text, p.icon, p.open, expanded)
@@ -266,6 +299,10 @@ fun IslandHost() {
             ),
             // Lyrics are for music only; videos never get here.
             lyrics = if (lyricsAllowed(config.lyrics, music.kind)) LyricsView(lyricsOpen, lyricsState, positionMs) else null,
+            positionMs = positionMs,
+            durationMs = music.durationMs,
+            tiles = if (locked) null else CARD_TILES.map { t -> IslandTile(t, cardTileState[t]) { cardTile(t) } },
+            message = cardMessage,
         )
         // Always there: the resting pill over the camera.
         else -> IslandContent.Idle
@@ -330,13 +367,21 @@ fun IslandHost() {
             { QuickPanel(config, accent, panelState.copy(message = message), actions, reduceMotion = reduceMotion, font = font) }
         } else null,
         onTap = {
-            // A tap on something expanded folds it back first.
-            if ((expanded || open) && content !is IslandContent.Idle) {
-                expanded = false
-                open = false
-            } else {
-                perform(config.tapAction)
+            when {
+                // A tap on something expanded folds it back first.
+                (expanded || open) && content !is IslandContent.Idle -> {
+                    expanded = false
+                    open = false
+                }
+                // While music plays, a tap opens the full controls (the card can open the app from its cover).
+                content is IslandContent.Music && config.tapAction != IslandAction.Nothing -> open = true
+                else -> perform(config.tapAction)
             }
+        },
+        onSwipeUp = {
+            expanded = false
+            open = false
+            IslandPanel.close()
         },
         onLongPress = { perform(config.longPressAction) },
         // A swipe down opens the quick actions from any state, even during music or charging.
@@ -344,6 +389,9 @@ fun IslandHost() {
         onTouchArea = { IslandRunner.touchArea.value = it },
     )
 }
+
+/** The quick settings in the open music card. */
+private val CARD_TILES = listOf(QuickTile.Wifi, QuickTile.Bluetooth, QuickTile.Flashlight, QuickTile.DoNotDisturb)
 
 /** Only music changes the island; a video leaves it as it is. The open card stays while the song is paused. */
 internal fun showsMusic(kind: MediaKind, playing: Boolean, cardOpen: Boolean): Boolean = kind == MediaKind.Music && (playing || cardOpen)

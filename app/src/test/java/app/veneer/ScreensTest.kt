@@ -631,6 +631,9 @@ class ScreensTest {
                 compose.waitForIdle()
                 shot("island-$name", null)
             }
+            // Without Veneer's accessibility service the island sits under Samsung's status bar: the steps to fix that.
+            compose.onNodeWithTag("setupAboveStatusBar").assertExists()
+            compose.onNodeWithTag("stepAccessibility").assertExists()
             // Everything in place: the switch is on and the Status panel says so, line by line.
             val islandSwitch = compose.onNode(isToggleable() and hasParent(hasText("Show the island")))
             islandSwitch.assertIsOn()
@@ -651,10 +654,12 @@ class ScreensTest {
             scenario.moveToState(Lifecycle.State.STARTED)
             scenario.moveToState(Lifecycle.State.RESUMED)
             compose.waitForIdle()
+            compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Show the island"))
             islandSwitch.assertIsOff()
             assertTrue("kept on, so it comes back once allowed", app.store.current.island.enabled)
-            compose.onNodeWithTag("warningOverlay").performScrollTo()
+            compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasTestTag("warningOverlay"))
             compose.onNodeWithText("Veneer can't show the island yet").assertExists()
+            compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasTestTag("statusPanel"))
             compose.onNodeWithTag("statusPanel").assertExists()
             shot("island-settings-status", null)
         }

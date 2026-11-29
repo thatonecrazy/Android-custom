@@ -449,6 +449,8 @@ data class IslandConfig(
     val longPressAction: IslandAction = IslandAction.Expand,
     /** Hide the island while an app is full screen (videos, games). */
     val hideInFullScreen: Boolean = false,
+    /** The full-size music player on the lock screen while music plays. */
+    val lockPlayer: Boolean = true,
 
     // Look
     val background: Int = 0xFF000000.toInt(),

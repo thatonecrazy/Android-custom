@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.UserManager
 import android.provider.Settings
@@ -49,7 +50,8 @@ class NotificationDotsService : NotificationListenerService() {
             runCatching { IslandStatus.notificationReceived(this, label(sbn.packageName)) }
         }
         runCatching { track(sbn) }
-        runCatching { announce(sbn) }
+        // A notification that couldn't be shown is saved under Last crash, so the reason can be found.
+        runCatching { announce(sbn) }.onFailure { CrashGuard.recordError("A notification from ${sbn.packageName} couldn't be shown on the island", it) }
     }
 
     private val lastAnnounced = HashMap<String, Long>()
@@ -174,6 +176,27 @@ class NotificationDotsService : NotificationListenerService() {
         /** When access is on but Android hasn't connected Veneer, ask it to. */
         fun rebindIfNeeded(context: Context) {
             if (!connected.value && isAllowed(context)) rebind(context)
+        }
+
+        /**
+         * Gets Android to connect Veneer to the notifications when access is on but it never did,
+         * which can happen after an update or a crash. Asking ([rebind]) only works after Veneer let
+         * go itself, so this also switches the listener off and on, which makes Android connect it
+         * again. Access stays on throughout.
+         */
+        fun reconnect(context: Context) {
+            rebind(context)
+            val pm = context.packageManager
+            val me = component(context)
+            runCatching {
+                pm.setComponentEnabledSetting(me, PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.DONT_KILL_APP)
+                pm.setComponentEnabledSetting(me, PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, PackageManager.DONT_KILL_APP)
+            }
+            rebind(context)
+        }
+
+        fun reconnectIfNeeded(context: Context) {
+            if (!connected.value && isAllowed(context)) reconnect(context)
         }
 
         /** Clears a notification after the island opened it, the way tapping it in the shade would. */

@@ -1,13 +1,16 @@
 package app.veneer.system
 
 import android.accessibilityservice.AccessibilityService
+import android.app.AppOpsManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.os.Build
+import android.os.Process
 import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
+import androidx.core.net.toUri
 
 /**
  * Does the two things Android reserves for accessibility services: locking the phone from a home
@@ -71,6 +74,31 @@ class LockService : AccessibilityService() {
             return service.performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
         }
 
-        fun openSettings(context: Context) = SystemActions.open(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        /** Veneer's own page in Accessibility settings where the phone has one, else the Accessibility page. */
+        fun openSettings(context: Context) {
+            val details = Intent("android.settings.ACCESSIBILITY_DETAILS_SETTINGS")
+                .putExtra(Intent.EXTRA_COMPONENT_NAME, ComponentName(context, LockService::class.java).flattenToString())
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (runCatching { context.startActivity(details) }.isSuccess) return
+            SystemActions.open(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+
+        /** Veneer's App info page, where Android 13+ hides "Allow restricted settings" behind the ⋮ menu. */
+        fun openAppInfo(context: Context) =
+            SystemActions.open(context, Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri()))
+
+        /**
+         * Android 13+ keeps accessibility (and notification access) off limits for apps installed
+         * from a file until "Allow restricted settings" is tapped in their App info. True when that's
+         * allowed or not needed, false while it still blocks Veneer, null when the phone doesn't say.
+         */
+        fun restrictedSettingsAllowed(context: Context): Boolean? {
+            if (Build.VERSION.SDK_INT < 33) return true
+            val ops = context.getSystemService(AppOpsManager::class.java) ?: return null
+            return runCatching {
+                val mode = ops.unsafeCheckOpNoThrow("android:access_restricted_settings", Process.myUid(), context.packageName)
+                mode == AppOpsManager.MODE_ALLOWED || mode == AppOpsManager.MODE_DEFAULT
+            }.getOrNull()
+        }
     }
 }

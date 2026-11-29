@@ -16,6 +16,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.view.ViewCompat
+import androidx.core.view.isVisible
 import androidx.core.view.WindowInsetsCompat
 import app.veneer.system.CrashGuard
 
@@ -98,8 +99,8 @@ internal object SafeModeScreen {
         )
         lateinit var toggle: Button
         toggle = button(SHOW_DETAILS) {
-            val showing = details.visibility == View.VISIBLE
-            details.visibility = if (showing) View.GONE else View.VISIBLE
+            val showing = details.isVisible
+            details.isVisible = !showing
             toggle.text = if (showing) SHOW_DETAILS else HIDE_DETAILS
         }
         column.addView(toggle, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))

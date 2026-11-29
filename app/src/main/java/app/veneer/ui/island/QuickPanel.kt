@@ -177,7 +177,7 @@ fun QuickPanel(
         val grey = if (Color(config.background).luminance() < 0.5f) Color(0xFF4A4A50) else Color(0xFFCFCFD4)
         state.tiles.chunked(4).forEach { row ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                row.forEach { tile -> Tile(tile, state.on[tile], accent, fg, grey, text, reduceMotion) { actions.onTile(tile) } }
+                row.forEach { tile -> QuickTileButton(tile, state.on[tile], accent, fg, grey, text, reduceMotion) { actions.onTile(tile) } }
                 repeat(4 - row.size) { Spacer(Modifier.width(76.dp)) }
             }
             Spacer(Modifier.height(10.dp))
@@ -233,7 +233,7 @@ private fun PanelSlider(
  * Android's own pop-up carry a small arrow.
  */
 @Composable
-private fun Tile(tile: QuickTile, on: Boolean?, accent: Color, fg: Color, grey: Color, text: TextStyle, reduceMotion: Boolean, onClick: () -> Unit) {
+internal fun QuickTileButton(tile: QuickTile, on: Boolean?, accent: Color, fg: Color, grey: Color, text: TextStyle, reduceMotion: Boolean, onClick: () -> Unit) {
     val fill by animateFloatAsState(if (on == true) 1f else 0f, if (reduceMotion) snap() else tween(260), label = "tileFill")
     val bounce = remember { Animatable(1f) }
     val scope = rememberCoroutineScope()
