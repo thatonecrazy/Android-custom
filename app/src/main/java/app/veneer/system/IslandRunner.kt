@@ -1,6 +1,7 @@
 package app.veneer.system
 
 import android.accessibilityservice.AccessibilityService
+import android.annotation.SuppressLint
 import android.app.AppOpsManager
 import android.content.ComponentCallbacks
 import android.content.Context
@@ -73,6 +74,7 @@ data class IslandLayout(
  * nudges as seen with the phone upright, so they turn with the phone and stay on the camera.
  * [pillShort] is the pill's thickness; the window grows away from the edge as the island opens.
  */
+@SuppressLint("RtlHardcoded") // the camera is on the screen's own left or right, whatever the language
 internal fun placeIsland(spot: CameraSpot, screenW: Int, screenH: Int, pillShort: Int, nudgeX: Int, nudgeY: Int): IslandPlacement {
     val fromEdge = max(0, spot.depth - pillShort / 2 + nudgeY)
     return when (spot.edge) {
@@ -119,6 +121,7 @@ internal fun findCamera(cutout: List<Rect>, rotation: Int, screenW: Int, screenH
  * app's process, which Android keeps alive while the island's window is showing and while Veneer
  * has notification access; it starts again on its own after a reboot or an update.
  */
+@SuppressLint("StaticFieldLeak") // the app itself and, while it's connected, Veneer's accessibility service; both let go of in time
 object IslandRunner {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var app: VeneerApp? = null
@@ -249,10 +252,17 @@ internal class IslandWindow(base: Context, val mode: IslandMode) {
         WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
     }
 
-    /** A window context on Android 11+, so the window gets the right screen size and rotation. */
+    /**
+     * A window context on Android 11+, so the window gets the right screen size and rotation.
+     * Android 11 only makes one from a context tied to a screen; if a phone refuses, the app's own
+     * context still works.
+     */
     private val context: Context = if (mode == IslandMode.AppOverlay && Build.VERSION.SDK_INT >= 30) {
-        val display = base.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
-        base.createWindowContext(display, type, null)
+        runCatching {
+            val display = base.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
+            if (Build.VERSION.SDK_INT >= 31) base.createWindowContext(display, type, null)
+            else base.createDisplayContext(display).createWindowContext(type, null)
+        }.getOrDefault(base)
     } else base
 
     private val windows = context.getSystemService(WindowManager::class.java)

@@ -11,7 +11,6 @@ import android.os.UserManager
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
-import androidx.core.app.NotificationManagerCompat
 import androidx.core.graphics.drawable.toBitmap
 import app.veneer.veneer
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -160,13 +159,17 @@ class NotificationDotsService : NotificationListenerService() {
 
         fun component(context: Context) = ComponentName(context, NotificationDotsService::class.java)
 
-        fun isAllowed(context: Context): Boolean =
-            NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
+        /**
+         * Whether notification access is on for Veneer, read fresh from Android's setting each time.
+         * (androidx's NotificationManagerCompat keeps its last answer when the setting is empty.)
+         */
+        fun isAllowed(context: Context): Boolean {
+            val enabled = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners") ?: return false
+            return enabled.split(':').any { ComponentName.unflattenFromString(it)?.packageName == context.packageName }
+        }
 
         /** Asks Android to connect Veneer to the notifications again. False when it can't be asked. */
-        fun rebind(context: Context): Boolean = Build.VERSION.SDK_INT >= 24 && runCatching {
-            requestRebind(component(context))
-        }.isSuccess
+        fun rebind(context: Context): Boolean = runCatching { requestRebind(component(context)) }.isSuccess
 
         /** When access is on but Android hasn't connected Veneer, ask it to. */
         fun rebindIfNeeded(context: Context) {

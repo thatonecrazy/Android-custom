@@ -111,6 +111,26 @@ data class WallpaperShuffle(
     val lastChange: Long = 0,
 )
 
+/** How many apps fit on each page of the Apps screen: columns by rows. */
+@Serializable
+enum class DrawerGrid(val label: String, val columns: Int, val rows: Int) {
+    G4x5("4 × 5", 4, 5),
+    G4x6("4 × 6", 4, 6),
+    G5x5("5 × 5", 5, 5),
+    G5x6("5 × 6", 5, 6),
+}
+
+/** The Apps screen's order: your own, in pages you swipe sideways, or A to Z in one list you scroll down. */
+@Serializable
+enum class DrawerSort(val label: String) {
+    Custom("Custom order"),
+    Alphabetical("Alphabetical order"),
+}
+
+/** The Apps screen's background before 2.1, a nearly solid dark gray; now it's a dim over the blurred wallpaper. */
+const val OLD_DRAWER_BG = 0xEB101216.toInt()
+const val DRAWER_DIM = 0x59000000
+
 /**
  * Everything about how the launcher looks. A theme can be saved, exported and shared
  * independently of the home screen layout.
@@ -192,9 +212,13 @@ data class ThemeConfig(
     val edgeGlowColor: Int? = null,
     val soundModeGlow: Boolean = false,
 
-    // App drawer
-    val drawerColumns: Int = 4,
-    val drawerBg: Int = 0xEB101216.toInt(),
+    // The Apps screen
+    val drawerGrid: DrawerGrid = DrawerGrid.G4x5,
+    val drawerSort: DrawerSort = DrawerSort.Custom,
+    /** Blur the wallpaper behind the Apps screen. */
+    val drawerBlur: Boolean = true,
+    /** Laid over the blurred wallpaper: a dim by default. */
+    val drawerBg: Int = DRAWER_DIM,
     val drawerTextColor: Int = 0xFFFFFFFF.toInt(),
 
     // Accent used for menus, highlights and the settings screens
@@ -480,4 +504,6 @@ data class LauncherState(
     val firstRunDone: Boolean = false,
     val shuffle: WallpaperShuffle = WallpaperShuffle(),
     val weather: WeatherSettings = WeatherSettings(),
+    /** The Apps screen's custom order, by app id. Apps not in it yet go at the end. */
+    val drawerOrder: List<String> = emptyList(),
 )

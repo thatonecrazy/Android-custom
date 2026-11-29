@@ -1,6 +1,8 @@
 # Veneer
 
-A home-screen app for Android that lets you restyle what you see every day: every app icon, the fonts, the widgets, the app list, the wallpaper and the system colors that follow it.
+<img src="docs/screenshots/app-icon.png" width="96" align="right" alt="Veneer's icon: a red spider lily blooming out of a dark island pill">
+
+A home-screen app for Android that lets you restyle what you see every day: every app icon, the fonts, the widgets, the Apps screen, the wallpaper and the system colors that follow it.
 
 There are no ready-made themes. Everything starts plain, and you build your own look one piece at a time: icon shape, icon style and colors, font, text and dock colors, widgets, wallpaper, and then each single app on its own.
 
@@ -40,9 +42,17 @@ Six home screens made only with Veneer's settings. They are examples, not preset
 | --- | --- | --- |
 | ![A folder](docs/screenshots/folder.png) | ![Widget stack and music widget](docs/screenshots/widgets.png) | ![Calculator in search](docs/screenshots/drawer-calculator.png) |
 
-| App list | Edit one app | Widgets |
+| Apps screen | A to Z | Sort and settings |
 | --- | --- | --- |
-| ![App list](docs/screenshots/drawer.png) | ![Edit an app](docs/screenshots/edit-app.png) | ![Widget picker](docs/screenshots/widget-picker.png) |
+| ![Apps screen in pages](docs/screenshots/apps-screen-pages.png) | ![Apps screen in alphabetical order](docs/screenshots/apps-screen-alphabetical.png) | ![The Apps screen's menu](docs/screenshots/apps-screen-menu.png) |
+
+| Hold an app | Edit one app | Widgets |
+| --- | --- | --- |
+| ![An app's menu in the Apps screen](docs/screenshots/apps-screen-app-menu.png) | ![Edit an app](docs/screenshots/edit-app.png) | ![Widget picker](docs/screenshots/widget-picker.png) |
+
+| Island: a call | Island: a timer | Island settings |
+| --- | --- | --- |
+| ![Island during a call](docs/screenshots/island-call.png) | ![Island counting down a timer](docs/screenshots/island-timer.png) | ![Island settings with the Status panel](docs/screenshots/island-settings-working.png) |
 
 | Icons | Fonts | Wallpaper |
 | --- | --- | --- |
@@ -54,14 +64,14 @@ The screenshots are produced by the test suite (see [Building](#building)), with
 
 Each Customize page has a live preview at the top that shows what that page changes:
 - **Home screen**: a small copy of your whole home screen: your wallpaper, your first page on the grid you picked, page dots, the status bar (hidden, light or dark icons), the dock with every spot, its color and roundness, the darkening, and sample notification dots. Turning on the edge glow plays it around the preview, and changing a gesture shows what it does for 2 seconds.
-- **App list**: a small copy of the app list with your columns, names, background and text color.
-- **Icons, Colors, Fonts and Wallpaper**: a close-up of the home screen at its real size over your wallpaper, with a folder and an older app's icon where a setting only shows on those, and a piece of the app list on Colors and Fonts. A gradient you're making shows behind it before you set it.
-- **Island**: the island in each state; changing a setting jumps to the state that shows it.
+- **Apps screen**: a small copy of the Apps screen with your grid, order, names, blur, dimming and text color.
+- **Icons, Colors, Fonts and Wallpaper**: a close-up of the home screen at its real size over your wallpaper, with a folder and an older app's icon where a setting only shows on those, and a piece of the Apps screen on Colors and Fonts. A gradient you're making shows behind it before you set it.
+- **Island**: the island in each state; changing a setting jumps to the state that shows it. Size, position, roundness, color and outline change on the preview and on the real island at the same time.
 - Tap any preview to see it full screen; tap again to go back.
 
 <p>
 <img src="docs/screenshots/preview-home.png" width="200" alt="Home screen page with a small copy of the home screen">
-<img src="docs/screenshots/preview-drawer-changed.png" width="200" alt="App list page with a small copy of the app list">
+<img src="docs/screenshots/preview-drawer-changed.png" width="200" alt="Apps screen page with a small copy of the Apps screen">
 <img src="docs/screenshots/preview-icons.png" width="200" alt="Icons page with the close-up preview">
 <img src="docs/screenshots/preview-wallpaper-trying-on.png" width="200" alt="Wallpaper page trying on a gradient">
 </p>
@@ -90,7 +100,7 @@ Each Customize page has a live preview at the top that shows what that page chan
 - Its own icon shape, style and finish, different from the rest.
 - Its own icon colors: the app's symbol in one color on a background of another.
 - Its own name color on the home screen.
-- Hide it from the app list.
+- Hide it from the Apps screen.
 
 **Fonts**
 - 13 bundled fonts (Inter, Outfit, Space Grotesk, Quicksand, Comfortaa, Playfair Display, Lora, JetBrains Mono, Orbitron, Bebas Neue, Caveat, Pacifico, Press Start 2P) plus the phone's built-in families.
@@ -104,32 +114,44 @@ Each Customize page has a live preview at the top that shows what that page chan
 - Each one has its own font, size, color, alignment and roundness, and a card behind it: none, frosted glass, dark or your accent color.
 - Widget stacks: several widgets in one spot. Swipe up and down to switch between them.
 
-**Home screen, dock and app list**
+**Home screen and dock**
 - Folders: drop one app on another. Name them, color them, ungroup them.
 - App shortcuts: hold an app to jump straight to things like "New message" (from the app's own shortcuts).
 - Notification dots on apps and folders with unread notifications.
-- Gestures: pick what swipe up, swipe down and double-tap do: app list, search, notifications, quick settings, lock screen, Customize, or open any app.
+- Gestures: pick what swipe up, swipe down and double-tap do: Apps screen, search, notifications, quick settings, lock screen, Customize, or open any app.
 - Search that also does sums: type `12*3+4` and get the answer.
 - Grid from 3×3 to 8×10, any number of pages, page dots.
 - Dock with 3 to 7 apps, any color or opacity, any roundness, or no dock.
 - Darken the wallpaper, hide the status bar or pick light or dark status bar icons.
-- App list columns, background and text color.
+
+**Apps screen** (swipe up on the home screen)
+- Opens and closes with your finger: it slides up as you swipe up, and swiping down closes it.
+- Your wallpaper, blurred and dimmed, behind it. Where Android can blur behind windows (Android 12 and newer on most phones) it blurs whatever wallpaper you have; elsewhere Veneer blurs wallpapers you set in Veneer, and others are only dimmed.
+- A grid of icons with names in 4×5, 4×6, 5×5 or 5×6.
+- Custom order (the default): pages you swipe left and right through, with dots at the bottom. New apps go at the end. Alphabetical order: every app A to Z in one list you scroll down.
+- Search at the bottom, with sums and a web search. The ⋮ beside it has Sort, Show hidden apps and Settings.
+- Hold an app for its shortcuts, App info, Edit, Hide and Uninstall. Keep holding and move it to drop it on the home screen.
+- Smooth at your screen's full refresh rate: the screen is built once and kept, every icon is drawn at its final size before it first opens, and the app list is only worked out again when an app is installed, removed or updated.
 
 **Island**
-- A pill at the top of the screen, over every app, that grows to show what's happening:
+- A small black pill that always sits on the front camera, centered on the hole, over every app and the home screen. It grows to show what's happening and shrinks back when it's over:
   - plugging in: a bolt that pulses once and a battery fill that slides up to the level
   - music: the song's cover art fills the pill (darkened a little so the moving bars stay visible); tap for a card with the same art blurred behind the song and play controls
-  - new notifications: they drop down from the camera with a small bounce, and the app's icon pops in last (on the lock screen only "New notification")
+  - new notifications: within a second, with the app's icon, the title or sender and a one-line preview. They drop down from the camera with a small bounce, and the app's icon pops in last. Tap to open the notification. On the lock screen only "New notification".
+  - calls: answer and decline buttons when the phone rings, then the call's length while you talk
+  - timers counting down, and ringing alarms with their buttons
   - alarms: a small bubble beside the pill when an alarm is set for the next 12 hours
 - Only music changes the island. Videos (YouTube, Netflix, Twitch, TikTok, videos in a browser and so on) leave it as it is. Veneer knows the common music and video apps, judges others by the song's details, and lets you pick Music or Video for any app under "Music or video?".
 - Lyrics: a Lyrics button on the open music card. Lyrics come from [LRCLIB](https://lrclib.net) (free, no account) only when you open them, follow the song line by line, and jump the song to a line you tap. Each song is looked up once and kept on the phone.
 - Quick actions: tap the resting island, or swipe down on it any time, for a drop-down of round tiles (Wi-Fi, Bluetooth, flashlight, Do not disturb, auto-rotate, mobile data, location, power saving, airplane mode, hotspot, screenshot, lock screen, power menu) with brightness and volume sliders. Tiles show the real state and update live. Android doesn't let apps switch Wi-Fi, mobile data, airplane mode, Bluetooth, location, hotspot or power saving themselves, so those tiles (marked with a small arrow) open Android's own pop-up or page. Pick, add and drag tiles into order in Customize → Island.
 - Every change has a short springy animation, all under about 0.4 seconds, and they turn off with Android's "Remove animations".
-- Edit its background, text and highlight colors, a glowing outline, width, height and position. It centers itself on the front camera.
-- Turn off the resting pill to show the island only when something happens. It hides when the phone is sideways, for games and videos.
+- Customize → Island, under "Customize: look": width, height, corner roundness, color and transparency, text and highlight colors, an outline or glow in its own color, and a nudge up, down, left or right, with "Snap to camera" to center it again. Changes show on the preview and on the real island as you make them.
+- Under "Customize: behavior": what opens it (charging, music, notifications, timers and alarms, calls), which apps are allowed on the island, "Hide message text", how long it stays open (2 to 10 seconds), what a tap and a long press do (open the app, expand the island or nothing), "Hide in full screen apps" (off unless you turn it on), and "Reset to defaults".
+- A Status panel at the top of Island settings shows whether "Appear on top" and notification access are granted, whether Android has connected Veneer's notification listener, whether the island is running, the last notification it got and the last time it opened. Anything missing gets a warning with the button that fixes it, and "Send test notification" tries it out. The "Show the island" switch only shows on when the island can actually run.
+- It keeps running after you close Veneer or turn the screen off, and comes back by itself after a restart or an update. When the phone is turned, it moves to the side with the camera.
 
 **Colors**
-- One screen with every color: accent, app names and widget text, icon symbol and background, dock, app list. Or take them all from your wallpaper in one tap.
+- One screen with every color: accent, app names and widget text, icon symbol and background, dock, Apps screen. Or take them all from your wallpaper in one tap.
 
 **Wallpaper and system colors**
 - Any picture from your phone as the wallpaper, for the home screen, lock screen or both.
@@ -173,7 +195,7 @@ Veneer reads the releases without a GitHub account, so this works while the repo
 
 | Do this | To get |
 | --- | --- |
-| Swipe up | The app list (with search), or whatever you pick |
+| Swipe up | The Apps screen, following your finger (swipe down to close it), or whatever you pick |
 | Swipe down | Notifications, or whatever you pick |
 | Double-tap an empty spot | Nothing until you pick something, like locking the screen |
 | Hold an empty spot | Widgets, wallpaper, Customize, add or remove pages |
@@ -181,23 +203,25 @@ Veneer reads the releases without a GitHub account, so this works while the repo
 | Drop an app on another app | A folder (drop more apps on it to add them) |
 | Hold a widget, then "Stack another widget here" | A widget stack you swipe through |
 | Hold near the screen edge while dragging | Move to the next page |
-| Hold an app in the app list | Add to home, change its icon, shape, colors or name, hide, uninstall |
+| Hold an app in the Apps screen | Its shortcuts, App info, edit, hide, uninstall; keep holding and move it to drop it on the home screen |
 | Tap the clock, date or battery widget | Alarms, calendar, battery settings |
 | Tap a photo widget | Pick its picture (hold it, then "Edit style" to change it later) |
 | Tap a weather widget | Weather settings: your location or a city, °C or °F |
 
-**Veneer** in the app list opens all the customization screens.
+**Veneer** in the Apps screen opens all the customization screens.
 
 ### Optional permissions
 
 Veneer asks for these only when you turn on the feature that needs them:
 
-- **Notification access** for notification dots and the music widget (Android shares media sessions only with apps that have it).
+- **Notification access** for notification dots, the music widget and the island's notifications, calls, timers and music (Android shares notifications and media sessions only with apps that have it).
+- **Appear on top** ("Display over other apps") for the island, so it can show over every app.
+- **Notifications** (Android 13 and newer) only for "Send test notification" in Island settings.
 - **Calendar** for the calendar agenda and "at a glance" widgets.
 - **Approximate location** for the weather widgets, if you'd rather not pick a city. Only a rough position (rounded to about 1 km) is sent to [Open-Meteo](https://open-meteo.com), a free weather service that needs no account. Without it, weather works from the city you choose.
 - **Internet** is used for the weather, for lyrics (only when you open them) and for checking GitHub for Veneer updates.
 - **Install apps** lets Veneer install its own updates. Android asks for it once, the first time you update.
-- **Accessibility service** ("Veneer") for the island, or if you pick "Lock screen" for a gesture. Android only lets accessibility services draw above the status bar and lock the screen; Veneer's reads nothing on screen.
+- **Accessibility service** ("Veneer"), optional for the island: with it on, the island draws above the status bar and on the lock screen too; with only "Appear on top" it sits on the camera under the status bar's own icons, and not on the lock screen. Also needed if you pick "Lock screen" for a gesture. Android only lets accessibility services draw above the status bar and lock the screen; Veneer's reads nothing on screen.
 - **Modify system settings** and **Do Not Disturb access**, asked for the first time you use the island's auto-rotate, brightness or Do not disturb tiles. The tile says why and opens the right Android page.
 
 ## Building
@@ -209,7 +233,7 @@ Needs JDK 17 or newer and the Android SDK (platform 37, build-tools 37). Put the
 ./gradlew :app:testDebugUnitTest    # unit and Robolectric UI tests; writes docs/screenshots/
 ```
 
-The UI tests run the real home screen and customization screens in Robolectric with native graphics: launching, swiping to the app list, searching, long-press menus, drag-and-drop, building a look step by step, changing a single app, and rendering every icon shape and style. `PreviewsTest` changes every setting on each Customize page with a preview and checks the preview shows it, as a picture, a 2-second label or the edge glow; the latest results are in [docs/preview-checks.md](docs/preview-checks.md).
+The UI tests run the real home screen and customization screens in Robolectric with native graphics: launching, swiping the Apps screen open with a finger, its pages and search, long-press menus, drag-and-drop, building a look step by step, changing a single app, and rendering every icon shape and style. `PreviewsTest` changes every setting on each Customize page with a preview and checks the preview shows it, as a picture, a 2-second label or the edge glow; the latest results are in [docs/preview-checks.md](docs/preview-checks.md).
 
 `.github/workflows/release.yml` builds and publishes a release on GitHub whenever the version changes.
 
@@ -224,8 +248,8 @@ Builds are signed with `app/debug.keystore`, a project-specific debug key commit
 | `icons/` | Icon shapes, rendering (shapes, themed, grayscale), icon pack parsing, icon cache |
 | `fonts/` | Built-in, bundled and imported fonts |
 | `widgets/` | Hosting other apps' widgets |
-| `system/` | Wallpaper generation, notification shade, system settings shortcuts, the island's window, quick actions, music-or-video rules, lyrics lookup, self-updates |
-| `ui/launcher/` | Home screen, dock, drag and drop, app list, widget picker, Veneer widgets |
+| `system/` | Wallpaper generation, notification shade, system settings shortcuts, the island's window, status and notification reading, quick actions, music-or-video rules, lyrics lookup, self-updates |
+| `ui/launcher/` | Home screen, dock, drag and drop, the Apps screen, widget picker, Veneer widgets |
 | `ui/island/` | The island, its animations, the quick actions drop-down and lyrics |
 | `ui/customize/` | Every customization screen, and the previews at the top of them (`Previews.kt`) |
 | `ui/common/` | Shared controls, color picker, font picker, per-app editor |

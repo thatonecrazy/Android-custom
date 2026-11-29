@@ -32,6 +32,17 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.performScrollTo
+import app.veneer.system.NotificationDotsService
+import app.veneer.system.IslandStatus
+import app.veneer.system.IslandMode
+import org.robolectric.shadows.ShadowSettings
+import android.provider.Settings
+import androidx.lifecycle.Lifecycle
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasParent
+import androidx.compose.ui.test.isToggleable
 import androidx.core.graphics.createBitmap
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -132,7 +143,9 @@ class ScreensTest {
     private fun shot(name: String, wallpaper: WallpaperSpec?) {
         compose.waitForIdle()
         val dir = System.getProperty("screenshots.dir") ?: return
-        val image = compose.onAllNodes(isRoot()).onFirst().captureToImage().asAndroidBitmap()
+        val roots = compose.onAllNodes(isRoot())
+        val biggest = roots.fetchSemanticsNodes().withIndex().maxBy { it.value.size.width.toLong() * it.value.size.height }.index
+        val image = roots[biggest].captureToImage().asAndroidBitmap()
         val out = createBitmap(image.width, image.height)
         val canvas = Canvas(out)
         if (wallpaper != null) canvas.drawBitmap(Wallpapers.render(wallpaper, image.width, image.height, app), 0f, 0f, null)
@@ -582,11 +595,26 @@ class ScreensTest {
         }
     }
 
-    /** The island's settings: its preview in each state, and turning it on. */
+    /** The island's settings: its preview in each state, the Status panel, and what it says when it can't run. */
     @Test
     fun islandSettingsPreviewEachState() {
-        app.store.update { it.copy(island = it.island.copy(background = 0xFF8A00E6.toInt(), accent = 0xFF3DDC84.toInt())) }
-        ActivityScenario.launch(CustomizeActivity::class.java).use {
+        // The island as it comes (black), turned on, with everything it needs allowed and working.
+        ShadowSettings.setCanDrawOverlays(true)
+        Settings.Secure.putString(app.contentResolver, "enabled_notification_listeners", NotificationDotsService.component(app).flattenToString())
+        NotificationDotsService.connected.value = true
+        IslandStatus.notificationReceived(app, "Messages")
+        IslandStatus.shown(app, "Notification from Messages")
+        app.store.update { it.copy(island = it.island.copy(enabled = true)) }
+        try {
+            islandSettingsScreens()
+        } finally {
+            NotificationDotsService.connected.value = false
+            ShadowSettings.setCanDrawOverlays(false)
+        }
+    }
+
+    private fun islandSettingsScreens() {
+        ActivityScenario.launch(CustomizeActivity::class.java).use { scenario ->
             compose.waitForIdle()
             compose.onNode(hasScrollAction()).performScrollToNode(hasText("Island"))
             compose.onNodeWithText("Island").performClick()
@@ -600,11 +628,29 @@ class ScreensTest {
                 compose.waitForIdle()
                 shot("island-$name", null)
             }
-            compose.onNodeWithText("Show the island").performClick()
+            // Everything in place: the switch is on and the Status panel says so, line by line.
+            val islandSwitch = compose.onNode(isToggleable() and hasParent(hasText("Show the island")))
+            islandSwitch.assertIsOn()
+            compose.onAllNodesWithTag("warningOverlay").assertCountEquals(0)
+            compose.onNodeWithTag("statusPanel").performScrollTo()
+            for ((line, value) in listOf(
+                "Appear on top permission" to "Granted", "Notification access" to "Granted",
+                "Notification listener connected" to "Yes", "Island service running" to "Yes, ${IslandMode.AppOverlay.label}",
+            )) {
+                compose.onNode(hasText(value) and hasAnyAncestor(hasTestTag("status-$line"))).assertExists()
+            }
+            compose.onNode(hasText("Messages at", substring = true) and hasAnyAncestor(hasTestTag("status-Last notification received"))).assertExists()
+            compose.onNode(hasText("Notification from Messages at", substring = true) and hasAnyAncestor(hasTestTag("status-Last time the island was shown"))).assertExists()
+            shot("island-settings-working", null)
+
+            // Without "Appear on top" the switch never looks on, and a warning has the button that fixes it.
+            ShadowSettings.setCanDrawOverlays(false)
+            scenario.moveToState(Lifecycle.State.STARTED)
+            scenario.moveToState(Lifecycle.State.RESUMED)
             compose.waitForIdle()
-            assertTrue(app.store.current.island.enabled)
-            // Without "Appear on top" it says so, with the button that fixes it, instead of pretending to run.
-            compose.onNodeWithTag("warningOverlay").assertExists()
+            islandSwitch.assertIsOff()
+            assertTrue("kept on, so it comes back once allowed", app.store.current.island.enabled)
+            compose.onNodeWithTag("warningOverlay").performScrollTo()
             compose.onNodeWithText("Veneer can't show the island yet").assertExists()
             compose.onNodeWithTag("statusPanel").assertExists()
             shot("island-settings-status", null)

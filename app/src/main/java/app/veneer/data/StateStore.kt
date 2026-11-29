@@ -65,12 +65,12 @@ class StateStore(private val file: File, scope: CoroutineScope) {
 
     /** Replaces everything with an imported backup. Throws if the text is not a valid backup. */
     fun importJson(text: String) {
-        val imported = VeneerJson.decodeFromString(LauncherState.serializer(), text)
+        val imported = upgradeSaved(VeneerJson.decodeFromString(LauncherState.serializer(), text))
         update { LayoutOps.reflow(imported.copy(firstRunDone = true)) }
     }
 
     private fun load(): LauncherState = try {
-        if (file.exists()) VeneerJson.decodeFromString(LauncherState.serializer(), file.readText()) else LauncherState()
+        if (file.exists()) upgradeSaved(VeneerJson.decodeFromString(LauncherState.serializer(), file.readText())) else LauncherState()
     } catch (e: Exception) {
         Log.e(TAG, "Could not read saved state, starting fresh", e)
         runCatching { file.copyTo(File(file.parentFile, file.name + ".broken"), overwrite = true) }
@@ -93,4 +93,15 @@ class StateStore(private val file: File, scope: CoroutineScope) {
     private companion object {
         const val TAG = "VeneerState"
     }
+}
+
+/**
+ * Brings settings saved by an older Veneer up to date: the saved file, a restored backup and
+ * saved looks alike. Settings that no longer exist are skipped when reading, new ones start at
+ * their defaults.
+ */
+internal fun upgradeSaved(state: LauncherState): LauncherState {
+    // The Apps screen's old solid background would hide the new blurred wallpaper; only the untouched default moves.
+    fun ThemeConfig.upgraded() = if (drawerBg == OLD_DRAWER_BG) copy(drawerBg = DRAWER_DIM) else this
+    return state.copy(theme = state.theme.upgraded(), savedThemes = state.savedThemes.map { it.upgraded() })
 }

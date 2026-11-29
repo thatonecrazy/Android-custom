@@ -54,6 +54,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layoutId
@@ -197,19 +198,38 @@ fun HomeScreen(
         Modifier
             .fillMaxSize()
             .pointerInput(theme.gestureSwipeUp, theme.gestureSwipeDown) {
+                // Swiping up to the Apps screen moves it with the finger; other gestures act when the finger lifts.
+                val opensApps = theme.gestureSwipeUp == GestureAction.AppList || theme.gestureSwipeUp == GestureAction.Search
+                val height = size.height.toFloat().coerceAtLeast(1f)
                 var total = 0f
+                var following = false
+                val tracker = VelocityTracker()
                 detectVerticalDragGestures(
-                    onDragStart = { total = 0f },
+                    onDragStart = {
+                        total = 0f
+                        following = false
+                        tracker.resetTracking()
+                    },
                     onDragEnd = {
                         val threshold = 56.dp.toPx()
                         when {
+                            following -> controller.releaseDrawer(
+                                -tracker.calculateVelocity().y / height,
+                                focusSearch = theme.gestureSwipeUp == GestureAction.Search,
+                            )
                             total < -threshold -> controller.perform(theme.gestureSwipeUp, "swipeUp", context, actions)
                             total > threshold -> controller.perform(theme.gestureSwipeDown, "swipeDown", context, actions)
                         }
                     },
+                    onDragCancel = { if (following) controller.releaseDrawer(0f) },
                 ) { change, dy ->
                     change.consume()
+                    tracker.addPosition(change.uptimeMillis, change.position)
                     total += dy
+                    if (opensApps && (following || total < -viewConfiguration.touchSlop)) {
+                        following = true
+                        controller.dragDrawer(-dy / height)
+                    }
                 }
             },
     ) {
@@ -285,7 +305,7 @@ private fun DropHighlight(controller: HomeController, state: LauncherState, page
     val d = controller.drag?.takeIf { it.started } ?: return
     val spot = controller.dropSpot(d, state) ?: return
     if (spot.page != page) return
-    val valid = LayoutOps.drop(state, d.item.id, spot) != null
+    val valid = controller.canDrop(d, state, spot)
     Box(
         Modifier
             .layoutId(Cell(spot.x, spot.y, d.item.spanX, d.item.spanY))

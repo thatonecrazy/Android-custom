@@ -25,6 +25,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.veneer.data.AppOverride
 import app.veneer.data.BarIcons
 import app.veneer.data.BuiltinKind
+import app.veneer.data.DrawerGrid
+import app.veneer.data.DrawerSort
 import app.veneer.data.GestureAction
 import app.veneer.data.IconFinish
 import app.veneer.data.IconShape
@@ -321,11 +323,17 @@ class PreviewsTest {
     @Test
     fun appListPageShowsEverySetting() {
         open("drawer").use {
-            val p = "App list"
-            picture(p, "Columns") { theme { it.copy(drawerColumns = 5) } }
+            val p = "Apps screen"
+            for (grid in DrawerGrid.entries.drop(1)) picture(p, "Grid: ${grid.label}") { theme { it.copy(drawerGrid = grid) } }
+            label(p, "Order: Alphabetical", "Every app A to Z") { theme { it.copy(drawerSort = DrawerSort.Alphabetical) } }
+            label(p, "Order: Custom", "Pages you swipe sideways") { theme { it.copy(drawerSort = DrawerSort.Custom) } }
             picture(p, "Show app names") { theme { it.copy(showDrawerLabels = false) } }
             theme { it.copy(showDrawerLabels = true) }
-            picture(p, "Background") { theme { it.copy(drawerBg = 0xF0F4F4F4.toInt()) } }
+            // The blur needs the wallpaper picture: one set from Veneer.
+            runBlocking { Wallpapers.applyGenerated(app, WallpaperSpec(photo = "higanbana"), WallpaperTarget.Both) }
+            settle()
+            picture(p, "Blur the wallpaper") { theme { it.copy(drawerBlur = false) } }
+            picture(p, "Dim") { theme { it.copy(drawerBg = 0xF0F4F4F4.toInt()) } }
             picture(p, "Text color") { theme { it.copy(drawerTextColor = 0xFF111111.toInt()) } }
             shot("preview-drawer-changed")
         }

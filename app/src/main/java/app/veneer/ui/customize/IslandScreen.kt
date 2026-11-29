@@ -612,7 +612,9 @@ private fun StatusLine(label: String, value: String, ok: Boolean?) {
 /** "Messages at 10:42, 3 min ago" */
 private fun stamp(context: android.content.Context, s: IslandStatus.Stamp): String {
     val time = android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(s.at))
-    val ago = android.text.format.DateUtils.getRelativeTimeSpanString(s.at, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS)
+    val now = System.currentTimeMillis()
+    val ago = if (now - s.at in 0 until 60_000) "just now"
+    else android.text.format.DateUtils.getRelativeTimeSpanString(s.at, now, android.text.format.DateUtils.MINUTE_IN_MILLIS)
     return "${s.what} at $time, $ago"
 }
 

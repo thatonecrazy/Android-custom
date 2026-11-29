@@ -76,6 +76,18 @@ object LayoutOps {
         return occupancy(state, spot.page, itemId).fits(spot.x, spot.y, spanX, spanY)
     }
 
+    /**
+     * Places a new single-cell item (an app dragged out of the Apps screen) at [spot]: in a free cell,
+     * or onto an app or folder there the way a moved app would go. Null if it can't go there.
+     */
+    fun dropNew(state: LauncherState, content: ItemContent, spot: Spot): LauncherState? {
+        if (canPlace(state, null, spot, 1, 1)) return addAt(state, content, spot, 1, 1)
+        // Add it off the pages for a moment, then drop it like any other item.
+        val parked = HomeItem(state.nextId, state.pageCount + 1000, 0, 0, 1, 1, content)
+        val withItem = state.copy(items = state.items + parked, nextId = state.nextId + 1)
+        return drop(withItem, parked.id, spot)?.takeIf { s -> s.items.none { it.page == parked.page } }
+    }
+
     /** Moves an item. If a single-cell item is dropped on another single-cell item, the two swap. */
     fun move(state: LauncherState, itemId: Long, spot: Spot): LauncherState? {
         val item = state.items.firstOrNull { it.id == itemId } ?: return null

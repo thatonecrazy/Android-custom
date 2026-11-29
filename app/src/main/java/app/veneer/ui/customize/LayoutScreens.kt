@@ -26,6 +26,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import app.veneer.apps.AppEntry
 import app.veneer.data.BarIcons
+import app.veneer.data.DrawerGrid
+import app.veneer.data.DrawerSort
 import app.veneer.data.GestureAction
 import app.veneer.data.LauncherState
 import app.veneer.data.ThemeConfig
@@ -223,23 +225,29 @@ fun DrawerScreen(state: LauncherState, apps: List<AppEntry>, onBack: () -> Unit)
     val theme = state.theme
     fun update(transform: (ThemeConfig) -> ThemeConfig) = store.updateTheme(transform)
 
-    SettingsPage("App list", onBack, state, apps, preview = PagePreview(PreviewKind.MiniAppList), section = Section.Drawer) {
+    SettingsPage("Apps screen", onBack, state, apps, preview = PagePreview(PreviewKind.MiniAppList), section = Section.Drawer) {
         item { SectionHeader("Layout") }
         item {
             SettingCard {
-                IntSliderRow("Columns", theme.drawerColumns, 3..7) { v -> update { it.copy(drawerColumns = v) } }
+                ChoiceRow("Grid", DrawerGrid.entries, theme.drawerGrid, { it.label }) { g -> update { it.copy(drawerGrid = g) } }
+                ChoiceRow("Order", DrawerSort.entries, theme.drawerSort, { it.label }) { o -> update { it.copy(drawerSort = o) } }
+                NoteText(
+                    if (theme.drawerSort == DrawerSort.Custom) "Pages you swipe left and right through, with dots at the bottom. New apps go at the end."
+                    else "Every app A to Z, in one list you scroll down.",
+                )
                 SwitchRow("Show app names", theme.showDrawerLabels) { b -> update { it.copy(showDrawerLabels = b) } }
             }
         }
-        item { SectionHeader("Colors") }
+        item { SectionHeader("Background") }
         item {
             SettingCard {
-                ColorRow("Background", theme.drawerBg, "Lower the opacity to see your wallpaper through it") { c ->
+                SwitchRow("Blur the wallpaper", theme.drawerBlur, "Your wallpaper, softly blurred behind the apps") { b -> update { it.copy(drawerBlur = b) } }
+                ColorRow("Dim", theme.drawerBg, "Laid over the wallpaper. Lower the opacity to see more of it.") { c ->
                     update { it.copy(drawerBg = c) }
                 }
                 ColorRow("Text color", theme.drawerTextColor, allowAlpha = false) { c -> update { it.copy(drawerTextColor = c) } }
             }
         }
-        item { NoteText("To hide an app, hold it in the app list and pick \"Hide from app list\", or use Individual apps.") }
+        item { NoteText("Swipe up on the home screen to open the Apps screen, and down to close it. Hold an app for its menu, or hold and drag it onto the home screen. To hide an app, pick \"Hide from the Apps screen\" in its menu.") }
     }
 }

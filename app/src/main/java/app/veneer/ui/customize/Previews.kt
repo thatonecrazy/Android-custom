@@ -10,6 +10,7 @@ import android.graphics.Bitmap
 import android.graphics.Paint
 import android.graphics.drawable.Drawable
 import android.media.AudioManager
+import android.os.Build
 import android.text.format.DateFormat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -141,6 +142,11 @@ import app.veneer.data.LauncherState
 import app.veneer.data.ShuffleInterval
 import app.veneer.data.ShuffleTarget
 import app.veneer.data.ThemeConfig
+import app.veneer.ui.launcher.drawerLists
+import app.veneer.ui.launcher.rememberWindowBlur
+import app.veneer.ui.launcher.drawerIconSize
+import app.veneer.ui.island.blurredCopy
+import app.veneer.data.DrawerSort
 import app.veneer.data.WallpaperSpec
 import app.veneer.icons.IconHints
 import app.veneer.icons.IconProvider
@@ -298,6 +304,8 @@ internal fun FullScreenPreview(preview: PagePreview, state: LauncherState, apps:
     val font = LocalThemeFont.current
     val theme = state.theme
     BarsLikeHome(theme, appList = preview.showsAppList)
+    // The Apps screen blurs the real wallpaper behind it; so does its full-screen preview.
+    if (preview.showsAppList && theme.drawerBlur && rememberWindowBlur()) BlurBehindWindow()
     var hint by remember { mutableStateOf(true) }
     LaunchedEffect(Unit) {
         delay(2500)
@@ -361,6 +369,18 @@ private fun BarsLikeHome(theme: ThemeConfig, appList: Boolean) {
             bars.show(WindowInsetsCompat.Type.statusBars())
             bars.systemBarsBehavior = oldBehavior
         }
+    }
+}
+
+/** Blurs the wallpaper behind this window while on screen (Android 12+). */
+@Composable
+private fun BlurBehindWindow() {
+    val view = LocalView.current
+    val radius = with(LocalDensity.current) { 34.dp.roundToPx() }
+    DisposableEffect(radius) {
+        val window = (view.context as? Activity)?.window
+        if (Build.VERSION.SDK_INT >= 31) runCatching { window?.setBackgroundBlurRadius(radius) }
+        onDispose { if (Build.VERSION.SDK_INT >= 31) runCatching { window?.setBackgroundBlurRadius(0) } }
     }
 }
 
@@ -565,6 +585,13 @@ internal fun explain(old: LauncherState, new: LauncherState, apps: List<AppEntry
     val accentShows = t.pageIndicator || (t.notificationDots && t.dotColor == null)
     if (t.accent != o.accent && !accentShows) {
         return PreviewNote("Accent color", "Used for menus, highlights and weather icons", Icons.Filled.Palette)
+    }
+    if (t.drawerSort != o.drawerSort) {
+        return PreviewNote(
+            t.drawerSort.label,
+            if (t.drawerSort == DrawerSort.Custom) "Pages you swipe sideways, new apps at the end" else "Every app A to Z in one list you scroll down",
+            Icons.Filled.Apps,
+        )
     }
     val w = new.weather
     val ow = old.weather
@@ -1063,8 +1090,8 @@ private fun SystemWidgetPicture(appWidgetId: Int) {
 }
 
 /**
- * A copy of the app list: its background over the wallpaper, the search bar, and the apps in the
- * chosen number of columns, with or without names, in its text color.
+ * A copy of the Apps screen: the wallpaper blurred and dimmed, the first page of apps on the grid
+ * you chose (or the start of the A to Z list), page dots, and the search bar at the bottom.
  */
 @Composable
 internal fun AppListReplica(state: LauncherState, apps: List<AppEntry>, wallpaper: ImageBitmap?, bars: Bars) {
@@ -1072,42 +1099,54 @@ internal fun AppListReplica(state: LauncherState, apps: List<AppEntry>, wallpape
     val bg = Color(theme.drawerBg)
     val fg = Color(theme.drawerTextColor)
     val font = LocalThemeFont.current
-    val visible = remember(apps, state.overrides) { visibleApps(state, apps) }
-    val iconSize = theme.iconSizeDp.coerceAtMost(64).dp
+    val grid = theme.drawerGrid
+    val lists = remember(apps, state.overrides, state.drawerOrder) { drawerLists(apps, state.overrides, state.drawerOrder, showHidden = false) }
+    val custom = theme.drawerSort == DrawerSort.Custom
+    val shown = (if (custom) lists.custom else lists.alphabetical).take(grid.columns * grid.rows)
+    val pages = ((lists.custom.size + grid.columns * grid.rows - 1) / (grid.columns * grid.rows)).coerceAtLeast(1)
+    val screenWidth = screenSize().width
+    val iconSize = drawerIconSize(theme, screenWidth)
+    val blurred = remember(wallpaper, theme.drawerBlur) { if (theme.drawerBlur) wallpaper?.let { blurredCopy(it) } else wallpaper }
     Box(Modifier.fillMaxSize()) {
-        if (wallpaper != null) Image(wallpaper, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        if (theme.wallpaperDim > 0f) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = theme.wallpaperDim.coerceIn(0f, 0.9f))))
+        if (blurred != null) Image(blurred, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         Column(Modifier.fillMaxSize().background(bg)) {
             TopBar(bars, theme.hideStatusBar, bg.luminance() > 0.5f)
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 12.dp).clipToBounds()) {
+                shown.chunked(grid.columns).forEach { line ->
+                    Row(Modifier.fillMaxWidth().weight(1f)) {
+                        line.forEach { e ->
+                            val o = state.overrides[e.key.id]
+                            Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                                AppTile(e, lists.labels[e.key.id].orEmpty(), o?.icon, iconSize, showLabel = theme.showDrawerLabels, labelColor = fg)
+                            }
+                        }
+                        repeat(grid.columns - line.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+                repeat(grid.rows - (shown.size + grid.columns - 1) / grid.columns) { Spacer(Modifier.weight(1f)) }
+            }
+            if (custom && pages > 1) {
+                Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.Center) {
+                    repeat(pages) { i ->
+                        Box(Modifier.padding(horizontal = 4.dp).size(if (i == 0) 8.dp else 6.dp).clip(CircleShape).background(if (i == 0) fg else fg.copy(alpha = 0.4f)))
+                    }
+                }
+            } else Spacer(Modifier.height(24.dp))
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Row(
                     Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(28.dp))
-                        .background(fg.copy(alpha = 0.1f))
+                        .background(fg.copy(alpha = 0.14f))
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Filled.Search, contentDescription = null, tint = fg.copy(alpha = 0.7f))
+                    Icon(Icons.Filled.Search, contentDescription = null, tint = fg.copy(alpha = 0.75f))
                     Spacer(Modifier.width(10.dp))
-                    Text("Search ${apps.size} apps", color = fg.copy(alpha = 0.55f), style = TextStyle(fontFamily = font, fontSize = 16.sp), maxLines = 1)
+                    Text("Search ${lists.alphabetical.size} apps", color = fg.copy(alpha = 0.6f), style = TextStyle(fontFamily = font, fontSize = 16.sp), maxLines = 1)
                 }
                 Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
                     Icon(Icons.Filled.MoreVert, contentDescription = null, tint = fg)
-                }
-            }
-            // Only the rows that fit, like the top of the real list.
-            Column(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
-                visible.chunked(theme.drawerColumns.coerceAtLeast(1)).take(12).forEach { line ->
-                    Row(Modifier.fillMaxWidth()) {
-                        line.forEach { e ->
-                            val o = state.overrides[e.key.id]
-                            Box(Modifier.weight(1f).padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
-                                AppTile(e, o?.label ?: e.label, o?.icon, iconSize, showLabel = theme.showDrawerLabels, labelColor = fg)
-                            }
-                        }
-                        repeat(theme.drawerColumns - line.size) { Spacer(Modifier.weight(1f)) }
-                    }
                 }
             }
             BottomBar(bars)

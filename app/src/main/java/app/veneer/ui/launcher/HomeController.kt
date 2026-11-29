@@ -1,9 +1,17 @@
 package app.veneer.ui.launcher
 
 import android.content.Context
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.spring
+import androidx.compose.runtime.mutableFloatStateOf
+import app.veneer.ui.island.animationsOff
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import android.content.Intent
 import android.widget.Toast
 import android.provider.MediaStore
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -50,10 +58,30 @@ class HomeController(val app: VeneerApp, private val touchSlop: Float) {
 
     val store = app.store
 
-    var drawerOpen by mutableStateOf(false)
+    /** How far the Apps screen is open: 0 closed, 1 open. It follows the finger while swiping. */
+    var drawerProgress by mutableFloatStateOf(0f)
         private set
+
+    /** Where the Apps screen is heading: open (1) or closed (0). */
+    private var drawerTarget by mutableFloatStateOf(0f)
+
+    /** True while the Apps screen is open or opening. Don't read this while composing; use [drawerShowing]. */
+    val drawerOpen: Boolean get() = drawerTarget > 0f || drawerProgress > 0f
+
+    /** [drawerOpen] for screens: it only changes when the Apps screen starts showing or is fully gone, not every frame. */
+    val drawerShowing = derivedStateOf { drawerTarget > 0f || drawerProgress > 0f }
+
+    /** True once the Apps screen is more than half open (its status bar icons apply). */
+    val drawerMostlyOpen = derivedStateOf { drawerProgress > 0.5f }
     var drawerFocusSearch by mutableStateOf(false)
         private set
+
+    /** The app whose menu is open in the Apps screen. */
+    var drawerMenuApp by mutableStateOf<AppKey?>(null)
+
+    /** The screen's coroutine scope, which has the frame clock the open and close animations run on. */
+    var uiScope: CoroutineScope? = null
+    private var settle: Job? = null
     var widgetPickerOpen by mutableStateOf(false)
     var homeMenuOpen by mutableStateOf(false)
     var menuItemId by mutableStateOf<Long?>(null)
@@ -87,16 +115,53 @@ class HomeController(val app: VeneerApp, private val touchSlop: Float) {
 
     fun openDrawer(focusSearch: Boolean = false) {
         drawerFocusSearch = focusSearch
-        drawerOpen = true
+        settleDrawer(1f)
     }
 
     fun closeDrawer() {
-        drawerOpen = false
         drawerFocusSearch = false
+        drawerMenuApp = null
+        settleDrawer(0f)
+    }
+
+    /** Moves the Apps screen with the finger: [delta] is the share of the screen's height, positive opens. */
+    fun dragDrawer(delta: Float) {
+        settle?.cancel()
+        drawerProgress = (drawerProgress + delta).coerceIn(0f, 1f)
+        drawerTarget = drawerProgress
+    }
+
+    /**
+     * The finger let go: open or close depending on how far and how fast it was moving ([velocity]
+     * in screens per second, positive opens). [focusSearch] puts the cursor in search if it opens.
+     */
+    fun releaseDrawer(velocity: Float, focusSearch: Boolean = false) {
+        val open = when {
+            velocity > 1.2f -> true
+            velocity < -1.2f -> false
+            else -> drawerProgress > 0.5f
+        }
+        drawerFocusSearch = open && (focusSearch || drawerFocusSearch)
+        settleDrawer(if (open) 1f else 0f, velocity)
+    }
+
+    private fun settleDrawer(target: Float, velocity: Float = 0f) {
+        settle?.cancel()
+        drawerTarget = target
+        val scope = uiScope
+        if (scope == null || animationsOff()) {
+            drawerProgress = target
+            return
+        }
+        settle = scope.launch {
+            animate(drawerProgress, target, velocity, spring(dampingRatio = 1f, stiffness = 420f)) { value, _ ->
+                drawerProgress = value.coerceIn(0f, 1f)
+            }
+        }
     }
 
     fun closeAll() {
-        closeDrawer()
+        if (drawerOpen) closeDrawer()
         widgetPickerOpen = false
         homeMenuOpen = false
         menuItemId = null
@@ -122,11 +187,25 @@ class HomeController(val app: VeneerApp, private val touchSlop: Float) {
         drag = DragState(item, grabOffset, size, pointerRoot, pointerRoot, started = false)
     }
 
+    /**
+     * An app held in the Apps screen: its menu opens, and if the finger moves on, the Apps screen
+     * gets out of the way and the app goes with the finger onto the home screen.
+     */
+    fun onDrawerLongPress(entry: AppEntry, grabOffset: Offset, pointerRoot: Offset, size: IntSize) {
+        drawerMenuApp = entry.key
+        val content = ItemContent.App(entry.key.component.flattenToString(), entry.key.userSerial)
+        drag = DragState(HomeItem(NEW_ITEM_ID, NEW_ITEM_PAGE, 0, 0, 1, 1, content), grabOffset, size, pointerRoot, pointerRoot, started = false)
+    }
+
     fun onPointerMove(position: Offset) {
         val d = drag ?: return
         if (!d.started) {
             if ((position - d.start).getDistance() > touchSlop) {
                 menuItemId = null
+                if (d.item.id == NEW_ITEM_ID) {
+                    drawerMenuApp = null
+                    closeDrawer()
+                }
                 drag = d.copy(pointer = position, started = true)
             }
         } else {
@@ -139,8 +218,17 @@ class HomeController(val app: VeneerApp, private val touchSlop: Float) {
         drag = null
         if (!d.started) return
         val spot = dropSpot(d, store.current) ?: return
-        store.update { LayoutOps.drop(it, d.item.id, spot) ?: it }
+        if (d.item.id == NEW_ITEM_ID) {
+            store.update { LayoutOps.dropNew(it, d.item.content, spot) ?: it }
+        } else {
+            store.update { LayoutOps.drop(it, d.item.id, spot) ?: it }
+        }
     }
+
+    /** Whether the dragged item can land on [spot]: a free cell, or an app or folder to join. */
+    fun canDrop(d: DragState, state: LauncherState, spot: LayoutOps.Spot): Boolean =
+        if (d.item.id == NEW_ITEM_ID) LayoutOps.dropNew(state, d.item.content, spot) != null
+        else LayoutOps.drop(state, d.item.id, spot) != null
 
     fun cancelDrag() {
         drag = null
@@ -322,6 +410,10 @@ class HomeController(val app: VeneerApp, private val touchSlop: Float) {
 
     companion object {
         fun defaultStyle(kind: BuiltinKind): WidgetStyle = WidgetDefaults.style(kind)
+
+        /** An app being dragged out of the Apps screen isn't on the home screen yet. */
+        const val NEW_ITEM_ID = -1L
+        const val NEW_ITEM_PAGE = -1000
 
         /** Every hosted widget id inside an item, so they can be released when it goes away. */
         fun widgetIds(content: ItemContent): List<Int> = when (content) {

@@ -26,7 +26,8 @@ class MainActivity : ComponentActivity(), LauncherActions {
 
     override lateinit var widgetHost: WidgetHost
         private set
-    private lateinit var controller: HomeController
+    internal lateinit var controller: HomeController
+        private set
 
     /** A widget id that has been allocated but not placed yet (waiting on bind or configure). */
     private var pendingWidgetId = -1

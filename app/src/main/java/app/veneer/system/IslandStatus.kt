@@ -1,6 +1,8 @@
 package app.veneer.system
 
+import android.annotation.SuppressLint
 import android.content.Context
+import androidx.core.content.edit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -9,6 +11,7 @@ import kotlinx.coroutines.flow.asStateFlow
  * What the island has been up to, for the Status panel in Customize → Island, so a problem can be
  * found on the phone itself. Kept across restarts.
  */
+@SuppressLint("StaticFieldLeak") // holds only the application context, which lives as long as the app
 object IslandStatus {
     data class Stamp(val what: String, val at: Long)
 
@@ -42,8 +45,10 @@ object IslandStatus {
         load(context)
         _lastNotification.value = Stamp(app, at)
         runCatching {
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                .putString("notificationFrom", app).putLong("notificationAt", at).apply()
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
+                putString("notificationFrom", app)
+                putLong("notificationAt", at)
+            }
         }
     }
 
@@ -51,8 +56,10 @@ object IslandStatus {
         load(context)
         _lastShown.value = Stamp(what, at)
         runCatching {
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                .putString("shownFor", what).putLong("shownAt", at).apply()
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
+                putString("shownFor", what)
+                putLong("shownAt", at)
+            }
         }
     }
 }

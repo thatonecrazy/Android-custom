@@ -30,6 +30,7 @@ import app.veneer.system.IslandMode
 import app.veneer.system.IslandNotifications
 import app.veneer.system.IslandOngoing
 import app.veneer.system.IslandRunner
+import app.veneer.system.IslandStartReceiver
 import app.veneer.system.IslandStatus
 import app.veneer.system.IslandTestNotification
 import app.veneer.system.NotificationDotsService
@@ -153,6 +154,21 @@ class IslandRunTest {
         IslandRunner.recheck()
         settle()
         assertEquals(1, islandWindows().size)
+    }
+
+    @Test
+    fun afterARestartTheIslandComesBackOnItsOwn() {
+        turnOn(overlay = false)
+        // Allowed while Veneer wasn't looking, as after a restart: nothing has checked again yet.
+        ShadowSettings.setCanDrawOverlays(true)
+        // Only Android's own broadcasts count; one made up by another app does nothing.
+        IslandStartReceiver().onReceive(app, Intent())
+        settle()
+        assertTrue(islandWindows().isEmpty())
+        IslandStartReceiver().onReceive(app, Intent(Intent.ACTION_BOOT_COMPLETED))
+        settle()
+        assertEquals(1, islandWindows().size)
+        assertEquals(IslandMode.AppOverlay, IslandRunner.mode.value)
     }
 
     @Test
