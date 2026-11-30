@@ -26,6 +26,12 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.veneer.system.CrashGuard
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
+import app.veneer.system.Updater
+import app.veneer.system.HttpAnswer
+import app.veneer.system.Http
 import app.veneer.system.IslandRunner
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -185,6 +191,40 @@ class CrashGuardTest {
                 assertNotNull(root.find(SafeModeScreen.TITLE))
                 assertNotNull(root.find(SafeModeScreen.TRY_NORMAL))
             }
+        }
+    }
+
+    @Test
+    fun safeModeCanUpdateVeneerInCaseANewVersionIsTheFix() {
+        crash("first")
+        restart()
+        crash("second")
+        restart()
+        assertTrue(CrashGuard.safeMode)
+        val newer = "${app.updater.currentVersion.split('.').first().toInt() + 90}.0"
+        val body = """{"tag_name":"v$newer","body":"Fixes the crash","html_url":"https://example.invalid",
+            "assets":[{"name":"Veneer-$newer.apk","size":1000,"browser_download_url":"https://example.invalid/Veneer.apk"}]}"""
+        app.updaterForTest = Updater(app, CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)).apply {
+            io = Dispatchers.Unconfined
+            online = { true }
+            http = Http { _, _ -> HttpAnswer(200, emptyMap(), body.length.toLong(), { body.byteInputStream() }) }
+        }
+        try {
+            ActivityScenario.launch(CustomizeActivity::class.java).use { scenario ->
+                idle()
+                scenario.onActivity { activity ->
+                    val root = activity.window.decorView
+                    root.find(SafeModeScreen.CHECK_UPDATES)!!.performClick()
+                }
+                idle()
+                scenario.onActivity { activity ->
+                    val root = activity.window.decorView
+                    assertTrue(root.allText(), root.allText().contains("Veneer $newer is ready. Fixes the crash"))
+                    assertNotNull(root.find("Download and install"))
+                }
+            }
+        } finally {
+            app.updaterForTest = null
         }
     }
 
