@@ -154,7 +154,12 @@ class AppsRepository(private val context: Context, private val scope: CoroutineS
         return findByPackage(pkg)
     }
 
+    /** Tests see every app Veneer opens here. */
+    @androidx.annotation.VisibleForTesting
+    internal var launchedForTest: ((AppKey) -> Unit)? = null
+
     fun launch(key: AppKey, sourceBounds: Rect? = null, options: Bundle? = null) {
+        launchedForTest?.invoke(key)
         val user = userManager.getUserForSerialNumber(key.userSerial)
         try {
             if (user == null) throw ActivityNotFoundException()

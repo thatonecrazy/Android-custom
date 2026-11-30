@@ -393,6 +393,15 @@ private fun Dock(
 }
 
 /** Follows the finger once a long press has started a drag. Must sit on the root of the screen. */
+/**
+ * Makes this the end of the line for every touch on it, so nothing underneath ever gets one (the
+ * faded-out home screen under the Apps screen). It doesn't act on the touches itself, so the
+ * gestures of what's on top of it and around it (scrolling, swiping the Apps screen closed) still work.
+ */
+internal fun Modifier.solidToTouches(): Modifier = pointerInput(Unit) {
+    awaitPointerEventScope { while (true) awaitPointerEvent() }
+}
+
 fun Modifier.trackDrags(controller: HomeController): Modifier = pointerInput(controller) {
     awaitPointerEventScope {
         while (true) {

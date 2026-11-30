@@ -225,8 +225,9 @@ class ScreensTest {
             shot("drawer", backdrop)
             compose.onNode(hasSetTextAction()).performTextInput("ma")
             compose.waitForIdle()
-            // The home screen stays composed behind the drawer, so its copies count too.
-            compose.onAllNodesWithText("Maps").assertCountEquals(2)
+            // Only the Apps screen's: the home screen underneath is switched off while it's open,
+            // for touch and for TalkBack alike.
+            compose.onAllNodesWithText("Maps").assertCountEquals(1)
             compose.onAllNodesWithText("Phone").assertCountEquals(0) // dock icons have no labels
         }
     }

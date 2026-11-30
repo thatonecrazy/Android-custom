@@ -28,6 +28,9 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.core.graphics.createBitmap
+import androidx.compose.ui.test.assertIsFocused
+import org.junit.Assert.assertFalse
+import androidx.compose.ui.test.click
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -188,6 +191,74 @@ class AppsScreenTest {
             if (release) up()
         }
         compose.waitForIdle()
+    }
+
+    /**
+     * The search bar at the bottom of the Apps screen sits right over the home screen's dock. A tap
+     * anywhere on it only ever opens the search with the keyboard, and no tap on the Apps screen
+     * reaches the dock or anything else on the home screen underneath.
+     */
+    @Test
+    fun tappingTheSearchBarOnlyEverSearchesAndNothingUnderneathOpens() {
+        val launched = mutableListOf<String>()
+        app.apps.launchedForTest = { launched += it.component.packageName }
+        try {
+            launch().use { scenario ->
+                // The dock is there to be hit: its icons are where the search bar will be.
+                compose.onNodeWithText("Camera", useUnmergedTree = true).assertExists()
+                swipeUpPart(0.6f, release = true)
+                settle()
+                assertEquals(1f, controller.drawerProgress, 0.001f)
+                val imm = app.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                fun keyboardUp() = shadowOf(imm).isSoftInputVisible
+                fun putKeyboardAway() = scenario.onActivity { a ->
+                    imm.hideSoftInputFromWindow(a.window.decorView.windowToken, 0)
+                    a.window.decorView.findFocus()?.clearFocus()
+                }
+                val bar = compose.onNodeWithTag("appSearch").fetchSemanticsNode().boundsInRoot
+                // Ten spots along the bar: both ends, the magnifier, above and below the text, the middle.
+                val spots = listOf(0.02f to 0.5f, 0.06f to 0.15f, 0.08f to 0.85f, 0.2f to 0.5f, 0.35f to 0.08f, 0.5f to 0.5f, 0.65f to 0.92f, 0.8f to 0.5f, 0.92f to 0.12f, 0.98f to 0.5f)
+                for ((fx, fy) in spots) {
+                    putKeyboardAway()
+                    settle()
+                    assertFalse(keyboardUp())
+                    compose.onAllNodes(isRoot()).onFirst().performTouchInput { click(Offset(bar.left + bar.width * fx, bar.top + bar.height * fy)) }
+                    settle()
+                    assertTrue("a tap at ($fx, $fy) of the bar opened $launched", launched.isEmpty())
+                    assertTrue("a tap at ($fx, $fy) of the bar didn't open the keyboard", keyboardUp())
+                    compose.onNodeWithTag("appSearchField").assertIsFocused()
+                    assertEquals("the Apps screen stays open", 1f, controller.drawerProgress, 0.001f)
+                }
+
+                // Empty space near the bottom of the Apps screen: just above the bar, beside it, and below it.
+                putKeyboardAway()
+                settle()
+                val screen = compose.onAllNodes(isRoot()).onFirst().fetchSemanticsNode().boundsInRoot
+                val empty = listOf(
+                    Offset(screen.width * 0.5f, bar.top - 4f),
+                    Offset(screen.width * 0.97f, bar.center.y),
+                    Offset(screen.width * 0.5f, (bar.bottom + screen.bottom) / 2f),
+                    Offset(screen.width * 0.1f, screen.bottom - 2f),
+                    Offset(screen.width * 0.9f, screen.bottom - 2f),
+                )
+                for (spot in empty) {
+                    compose.onAllNodes(isRoot()).onFirst().performTouchInput { click(spot) }
+                    settle()
+                    assertTrue("a tap at $spot opened $launched", launched.isEmpty())
+                }
+                assertEquals("the Apps screen stays open", 1f, controller.drawerProgress, 0.001f)
+
+                // Closed again, the home screen and its dock work as before.
+                scenario.onActivity { controller.closeDrawer() }
+                settle()
+                assertEquals(0f, controller.drawerProgress, 0.001f)
+                compose.onNodeWithText("Camera", useUnmergedTree = true).performClick()
+                settle()
+                assertEquals(listOf(TestApps.samples.first { it.label == "Camera" }.pkg), launched)
+            }
+        } finally {
+            app.apps.launchedForTest = null
+        }
     }
 
     @Test

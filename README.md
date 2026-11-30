@@ -129,7 +129,8 @@ Each Customize page has a live preview at the top that shows what that page chan
 - Your wallpaper, blurred and dimmed, behind it. Where Android can blur behind windows (Android 12 and newer on most phones) it blurs whatever wallpaper you have; elsewhere Veneer blurs wallpapers you set in Veneer, and others are only dimmed.
 - A grid of icons with names in 4×5, 4×6, 5×5 or 5×6.
 - Custom order (the default): pages you swipe left and right through, with dots at the bottom. New apps go at the end. Alphabetical order: every app A to Z in one list you scroll down.
-- Search at the bottom, with sums and a web search. The ⋮ beside it has Sort, Show hidden apps and Settings.
+- Search at the bottom, with sums and a web search: a tap anywhere on the bar starts typing. It sits above the navigation bar or gesture area. The ⋮ beside it has Sort, Show hidden apps and Settings.
+- While it's open, nothing on the home screen underneath can be tapped (the dock, icons and widgets are switched off, not just hidden), so a tap on the Apps screen never opens something else.
 - Hold an app for its shortcuts, App info, Edit, Hide and Uninstall. Keep holding and move it to drop it on the home screen.
 - Smooth at your screen's full refresh rate: the screen is built once and kept, every icon is drawn at its final size before it first opens, and the app list is only worked out again when an app is installed, removed or updated.
 

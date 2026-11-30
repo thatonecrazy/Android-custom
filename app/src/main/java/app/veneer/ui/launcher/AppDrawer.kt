@@ -17,6 +17,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.mandatorySystemGestures
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -270,9 +274,14 @@ fun AppDrawer(
 
         // The wallpaper, blurred: Android blurs it behind the window when it can; otherwise a soft copy, when Veneer has one.
         if (theme.drawerBlur && !windowBlur) BlurredWallpaperCopy()
-        Box(Modifier.fillMaxSize().background(Color(theme.drawerBg)))
+        // Its background takes every touch that misses the apps and the search bar, so none goes through.
+        Box(Modifier.fillMaxSize().background(Color(theme.drawerBg)).solidToTouches())
 
-        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.ime))) {
+        // Clear of the status bar, the navigation bar or gesture area at the bottom, and the keyboard.
+        val clear = WindowInsets.systemBars
+            .union(WindowInsets.mandatorySystemGestures.only(WindowInsetsSides.Bottom))
+            .union(WindowInsets.ime)
+        Column(Modifier.fillMaxSize().windowInsetsPadding(clear)) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 val pagerState = rememberPagerState { pagesFor(lists.custom.size, grid) }
                 when {
@@ -457,12 +466,18 @@ private fun SearchBar(
     menu: @Composable (dismiss: () -> Unit) -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
+    val keyboard = LocalSoftwareKeyboardController.current
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(
             Modifier
                 .weight(1f)
                 .clip(RoundedCornerShape(28.dp))
                 .background(fg.copy(alpha = 0.14f))
+                // A tap anywhere on the bar (the magnifier, the edges, above or below the text) starts typing.
+                .clickable(remember { MutableInteractionSource() }, indication = null, onClickLabel = "Search apps") {
+                    runCatching { focus.requestFocus() }
+                    keyboard?.show()
+                }
                 .padding(horizontal = 16.dp, vertical = 12.dp)
                 .testTag("appSearch"),
             verticalAlignment = Alignment.CenterVertically,
@@ -479,7 +494,7 @@ private fun SearchBar(
                     cursorBrush = SolidColor(fg),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
                     keyboardActions = KeyboardActions(onGo = { onGo() }),
-                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus).testTag("appSearchField"),
                 )
             }
             if (query.isNotEmpty()) {

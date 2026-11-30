@@ -166,13 +166,21 @@ fun LauncherRoot(controller: HomeController, actions: LauncherActions) {
             if (theme.wallpaperDim > 0f) {
                 Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = theme.wallpaperDim.coerceIn(0f, 0.9f))))
             }
-            // The home screen fades as the Apps screen comes up with the finger.
-            Box(Modifier.fillMaxSize().graphicsLayer { alpha = 1f - controller.drawerProgress }) {
+            // The home screen fades as the Apps screen comes up with the finger. While the Apps screen
+            // shows, the home screen underneath is switched off, for touch and for TalkBack: a tap that
+            // misses everything on the Apps screen never opens an app from the dock or the home screen.
+            val showing by controller.drawerShowing
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = 1f - controller.drawerProgress }
+                    .then(if (showing) Modifier.clearAndSetSemantics { } else Modifier),
+            ) {
                 HomeScreen(controller, actions, state, appMap)
             }
+            if (showing) Box(Modifier.fillMaxSize().solidToTouches())
             // Built once and kept: opening only slides and fades it, so nothing reloads.
             if (loaded) {
-                val showing by controller.drawerShowing
                 AppDrawer(
                     controller, actions, state, lists, drawerIcon, windowBlur, showHidden, { showHidden = it },
                     Modifier
