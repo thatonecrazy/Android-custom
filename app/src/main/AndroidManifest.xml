@@ -10,7 +10,7 @@
     <!-- The island: "Appear on top" puts it over every app; it starts again after a reboot. -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <!-- Only for the island's test notification in Customize → Island. -->
+    <!-- "A new version of Veneer is ready", and the island's test notification in Customize → Island. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.SET_WALLPAPER_HINTS" />
     <!-- Swipe down on the home screen opens the notification shade. -->
@@ -72,7 +72,7 @@
             android:launchMode="singleInstance"
             android:showWhenLocked="true"
             android:taskAffinity="app.veneer.lockplayer"
-            android:theme="@style/Theme.Veneer"
+            android:theme="@style/Theme.Veneer.LockPlayer"
             tools:targetApi="27" />
 
         <!-- Brings the island back after the phone restarts or Veneer updates. -->
@@ -89,6 +89,12 @@
         <receiver
             android:name=".system.InstallResultReceiver"
             android:exported="false" />
+
+        <!-- The daily look for a new version of Veneer, run by Android when the phone is online. -->
+        <service
+            android:name=".system.UpdateCheckJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
 
         <!-- Notification dots on icons and the music widget. Turned on by the user in system settings. -->
         <service

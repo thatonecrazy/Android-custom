@@ -36,6 +36,8 @@ import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.veneer.apps.AppKey
 import app.veneer.data.BarIcons
@@ -112,10 +114,12 @@ fun LauncherRoot(controller: HomeController, actions: LauncherActions) {
 
     val notificationCounts by NotificationDotsService.counts.collectAsStateWithLifecycle()
 
-    // Look for a new version now and then (at most a few times a day), after the home screen has settled.
-    LaunchedEffect(Unit) {
-        delay(8_000)
-        app.updater.checkIfDue()
+    // Opening Veneer looks for a new version (at most every half hour): the first time once the home
+    // screen has settled, then each time the home screen comes back.
+    var firstStart by remember { mutableStateOf(true) }
+    LifecycleEventEffect(Lifecycle.Event.ON_START) {
+        app.updater.checkOnOpen(afterMs = if (firstStart) 8_000L else 1_500L)
+        firstStart = false
     }
 
     // Picking the picture for a photo widget.

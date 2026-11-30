@@ -52,6 +52,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -94,6 +95,7 @@ fun LockPlayerScreen(
     onToggleLyrics: () -> Unit,
     onOutput: () -> Unit,
     onUnlock: () -> Unit,
+    backdrop: LockBackdrop = LockBackdrop(),
 ) {
     val tint = remember(music.art) { artTint(music.art) }
     val fg = Color.White
@@ -108,7 +110,6 @@ fun LockPlayerScreen(
     Box(
         Modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(tint, tint.copy(alpha = 1f).darker(0.55f), Color(0xFF08080C))))
             .pointerInput(onUnlock) {
                 var pulled = 0f
                 detectVerticalDragGestures(
@@ -121,6 +122,21 @@ fun LockPlayerScreen(
             }
             .testTag("lockPlayer"),
     ) {
+        // Behind everything: the picture picked in Veneer, or nothing, so the wallpaper behind the window shows.
+        backdrop.picture?.let { picture ->
+            Image(picture, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize().testTag("lockPicture"))
+        }
+        // The dark, album-tinted layer: solid at 0% transparency, gone at 100%.
+        val solid = (1f - backdrop.transparency).coerceIn(0f, 1f)
+        if (solid > 0f) {
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .graphicsLayer { alpha = solid }
+                    .background(Brush.verticalGradient(listOf(tint, tint.copy(alpha = 1f).darker(0.55f), Color(0xFF08080C))))
+                    .testTag("lockShade"),
+            )
+        }
         Column(
             Modifier
                 .fillMaxSize()

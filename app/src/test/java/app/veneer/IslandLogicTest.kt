@@ -72,6 +72,8 @@ class IslandLogicTest {
         assertTrue(showsMusic(MediaKind.Music, playing = true, cardOpen = false))
         assertTrue(showsMusic(MediaKind.Music, playing = false, cardOpen = true)) // paused from the open card
         assertFalse(showsMusic(MediaKind.Music, playing = false, cardOpen = false))
+        assertTrue(showsMusic(MediaKind.Music, playing = false, cardOpen = false, lingering = true)) // just paused
+        assertFalse(showsMusic(MediaKind.Video, playing = false, cardOpen = false, lingering = true))
         assertFalse(showsMusic(MediaKind.Video, playing = true, cardOpen = false))
         assertFalse(showsMusic(MediaKind.Video, playing = true, cardOpen = true))
         assertTrue(lyricsAllowed(setting = true, kind = MediaKind.Music))

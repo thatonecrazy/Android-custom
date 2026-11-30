@@ -49,6 +49,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Category
@@ -118,7 +119,8 @@ enum class Section(val id: String, val title: String, val subtitle: String, val 
     Drawer("drawer", "Apps screen", "Grid, order, blur", Icons.Filled.Apps, listOf(Vivid.Green, Vivid.Teal)),
     Wallpaper("wallpaper", "Wallpaper", "Your photos, gradients", Icons.Filled.Wallpaper, listOf(Vivid.Purple, Vivid.Pink)),
     Island("island", "Island", "A live pill at the top", Icons.Filled.Smartphone, listOf(Vivid.Violet, Vivid.Blue)),
-    Backup("backup", "Backup", "Updates, saved looks", Icons.Filled.Backup, listOf(Vivid.Slate, Vivid.Blue)),
+    Updates("updates", "Updates", "New versions of Veneer", Icons.Filled.SystemUpdate, listOf(Vivid.Teal, Vivid.Blue)),
+    Backup("backup", "Backup", "Save, restore, saved looks", Icons.Filled.Backup, listOf(Vivid.Slate, Vivid.Blue)),
     Crash("crash", "Last crash", "Error details to copy", Icons.Filled.BugReport, listOf(Vivid.Coral, Vivid.Slate)),
     ;
 
@@ -197,6 +199,7 @@ fun CustomizeRoot(initialSection: String?, onFinish: () -> Unit) {
                         Section.Wallpaper -> WallpaperScreen(state, apps, back)
                         Section.Island -> IslandScreen(state, apps, back)
                         Section.Apps -> AppsScreen(state, apps, back) { editingAppId = it.key.id }
+                        Section.Updates -> UpdatesScreen(state, apps, back)
                         Section.Backup -> BackupScreen(state, back)
                         Section.Crash -> LastCrashScreen(state, apps, back)
                     }
@@ -295,7 +298,8 @@ private fun MainMenu(state: LauncherState, apps: List<AppEntry>, onOpen: (Sectio
     val context = LocalContext.current
     var isDefault by remember { mutableStateOf(SystemActions.isDefaultLauncher(context)) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { isDefault = SystemActions.isDefaultLauncher(context) }
-    LaunchedEffect(Unit) { context.veneer.updater.checkIfDue() }
+    // Opening Veneer's settings looks for a new version (at most every half hour).
+    LaunchedEffect(Unit) { context.veneer.updater.checkOnOpen() }
     SettingsPage("Make it yours", onClose, state, apps) {
         item {
             Text(
@@ -305,7 +309,7 @@ private fun MainMenu(state: LauncherState, apps: List<AppEntry>, onOpen: (Sectio
                 modifier = Modifier.padding(start = 22.dp, end = 22.dp, bottom = 8.dp),
             )
         }
-        item { UpdateBanner() }
+        item { UpdateBanner(onOpen = { onOpen(Section.Updates) }) }
         if (!isDefault) {
             item {
                 Column(

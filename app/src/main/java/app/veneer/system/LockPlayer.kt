@@ -90,24 +90,57 @@ object LockPlayer {
         runCatching { ContextCompat.registerReceiver(app, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED) }
     }
 
+    /** The phone that's waiting for the lock screen, and since when (uptime). */
+    private var waitingIn: Context? = null
+    private var waitingSince = 0L
+
+    /** When the player was last asked to open (uptime), so the screen turning on doesn't open it twice. */
+    @Volatile
+    private var openedAt = -1L
+
+    /**
+     * After the screen turns off, checks every 50 ms whether the lock screen has engaged (Samsung
+     * phones take a moment longer than others) and opens the player as soon as it has: still under
+     * the dark screen, so it's the first thing visible when the screen turns on.
+     */
+    private val waitForLock = object : Runnable {
+        override fun run() {
+            val context = waitingIn ?: return
+            _locked.value = isLocked(context)
+            if (_showing.value) return
+            if (_locked.value) {
+                waitingIn = null
+                open(context)
+            } else if (SystemClock.uptimeMillis() - waitingSince < LOCK_WAIT_MS) {
+                main.postDelayed(this, LOCK_POLL_MS)
+            } else {
+                waitingIn = null
+            }
+        }
+    }
+
     internal fun screenOff(context: Context) {
+        main.removeCallbacks(waitForLock)
+        waitingIn = null
         if (!musicPlaying(context)) {
             // Paused or stopped: the next time the screen turns on, the normal lock screen shows.
             close()
             return
         }
         if (!enabled(context) || inCall(context)) return
-        // The lock screen engages as the screen goes off; the player opens on top of it once it has.
-        main.postDelayed({
-            _locked.value = isLocked(context)
-            if (_locked.value && !_showing.value) open(context)
-        }, 300)
+        waitingIn = context.applicationContext
+        waitingSince = SystemClock.uptimeMillis()
+        waitForLock.run()
     }
 
     internal fun screenOn(context: Context) {
+        main.removeCallbacks(waitForLock)
+        waitingIn = null
         _locked.value = isLocked(context)
-        // Music that started while the screen was off: the player opens now instead.
-        if (_locked.value && !_showing.value && enabled(context) && !inCall(context) && musicPlaying(context)) open(context)
+        // Music that started while the screen was off: the player opens now instead. (It's already
+        // there when it opened as the screen went off.)
+        val justOpened = openedAt >= 0 && SystemClock.uptimeMillis() - openedAt < 1_500
+        if (_locked.value && !_showing.value && !justOpened && enabled(context) && !inCall(context) && musicPlaying(context)) open(context)
     }
 
     internal fun unlocked() {
@@ -115,8 +148,9 @@ object LockPlayer {
         close()
     }
 
-    /** Opens the player over the lock screen. */
+    /** Opens the player over the lock screen, with no animation. */
     fun open(context: Context) {
+        openedAt = SystemClock.uptimeMillis()
         val intent = Intent(context, LockPlayerActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
         runCatching { context.startActivity(intent) }
@@ -124,6 +158,7 @@ object LockPlayer {
     }
 
     fun close() {
+        openedAt = -1L
         current?.get()?.finish()
     }
 
@@ -140,6 +175,10 @@ object LockPlayer {
     }
 
     private fun enabled(context: Context) = context.veneer.store.current.island.lockPlayer
+
+    /** How long after the screen turns off the player waits for the lock screen to engage. */
+    private const val LOCK_WAIT_MS = 4_000L
+    private const val LOCK_POLL_MS = 50L
 
     fun isLocked(context: Context) = context.applicationContext.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
 

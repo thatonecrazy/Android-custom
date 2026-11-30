@@ -71,6 +71,7 @@ import app.veneer.icons.IconRenderer
 import app.veneer.icons.IconSource
 import app.veneer.icons.iconSpec
 import app.veneer.system.PhotoWallpapers
+import app.veneer.system.Http
 import app.veneer.system.Release
 import app.veneer.system.Updater
 import app.veneer.system.WeatherNow
@@ -665,25 +666,26 @@ class ScreensTest {
         }
     }
 
-    /** A ready update shows as a banner at the top of Customize, and Backup has the update settings. */
+    /** A ready update shows as a banner at the top of Customize; tapping it opens Updates, with the version and Check now. */
     @Test
     fun updatesShowInCustomize() {
         val release = Release(
             "9.9", "Update Veneer from inside the app", "https://example.invalid/Veneer-9.9.apk", 3_800_000L, "https://example.invalid",
         )
+        // No real GitHub in tests: opening the Updates page checks, and finds nothing reachable.
+        app.updater.http = Http { _, _ -> throw java.net.UnknownHostException("no network in tests") }
         app.updater.setStateForPreview(Updater.State.Available(release))
         ActivityScenario.launch(CustomizeActivity::class.java).use {
             compose.waitForIdle()
             compose.onNodeWithText("Veneer 9.9 is ready").assertExists()
-            compose.onNodeWithText("Update now").assertExists()
+            compose.onNodeWithText("Download and install").assertExists()
             shot("update-banner", backdrop)
-            compose.onNode(hasScrollAction()).performScrollToNode(hasText("Backup"))
-            compose.onNodeWithText("Backup").performClick()
-            compose.waitForIdle()
-            compose.onNodeWithText("Check automatically").assertExists()
-            compose.onAllNodesWithText("Veneer 9.9 is ready").assertCountEquals(1)
+            compose.onNodeWithTag("updateBanner").performClick()
+            compose.waitUntil(5_000) { compose.onAllNodesWithText("Check now").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("Veneer 9.9").assertExists()
         }
         app.updater.setStateForPreview(Updater.State.Idle)
+        app.updater.http = Http.Real
     }
 
     /** Customize > Island: the cover-art, lyrics and quick actions samples, and the music, lyrics and tile settings. */
@@ -717,8 +719,31 @@ class ScreensTest {
             compose.onNodeWithTag("quickPanel", useUnmergedTree = true).assertExists()
             shot("island-quick-actions", null)
 
-            // Lyrics on/off, with its note, under What it shows.
+            // How long music stays after a pause: 30 seconds, 1:30 (to begin with), 3 or 5 minutes.
             val list = compose.onNode(hasScrollToIndexAction())
+            list.performScrollToNode(hasTestTag("musicLinger"))
+            compose.onNodeWithText("Keep music showing after pause").assertExists()
+            for (label in listOf("30 seconds", "1:30", "3 minutes", "5 minutes")) {
+                compose.onNode(hasText(label) and hasAnyAncestor(hasTestTag("musicLinger"))).assertExists()
+            }
+            assertEquals(90, app.store.current.island.musicLingerSeconds)
+            compose.onNode(hasText("3 minutes") and hasAnyAncestor(hasTestTag("musicLinger"))).performClick()
+            compose.waitForIdle()
+            assertEquals(180, app.store.current.island.musicLingerSeconds)
+
+            // The lock screen player's background: wallpaper or a picture, how see-through, and blur.
+            list.performScrollToNode(hasTestTag("lockTransparency"))
+            compose.onNodeWithText("Background transparency").assertExists()
+            compose.onNodeWithText("50%").assertExists()
+            compose.onNodeWithText("Your picture").assertExists()
+            list.performScrollToNode(hasText("Blur"))
+            compose.onNodeWithText("Blur").performClick()
+            compose.waitForIdle()
+            assertEquals(false, app.store.current.island.lockBlur)
+            list.performScrollToNode(hasText("Background"))
+            shot("island-lock-screen-settings", null)
+
+            // Lyrics on/off, with its note, under What it shows.
             list.performScrollToNode(hasText("Looks the song up on lrclib.net when you open lyrics"))
             compose.onNodeWithText("Looks the song up on lrclib.net when you open lyrics").performClick()
             compose.waitForIdle()

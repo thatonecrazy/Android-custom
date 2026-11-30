@@ -18,6 +18,7 @@ import android.view.Display
 import android.view.Gravity
 import android.view.Surface
 import android.view.WindowInsets
+import android.view.View
 import android.view.WindowManager
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -381,6 +382,8 @@ internal class IslandWindow(base: Context, val mode: IslandMode, private val onE
         compose.setViewTreeLifecycleOwner(o)
         compose.setViewTreeSavedStateRegistryOwner(o)
         compose.setViewTreeViewModelStoreOwner(o)
+        // While it moves, the island asks for the screen's fastest refresh rate (Android 15 and newer).
+        if (Build.VERSION.SDK_INT >= 35) runCatching { compose.requestedFrameRate = View.REQUESTED_FRAME_RATE_CATEGORY_HIGH }
         // The island's own recomposer: an error while it updates lands in onError instead of ending Veneer.
         if (IslandRunner.ownRecomposer) {
             val recomposer = frame.createLifecycleAwareWindowRecomposer(CoroutineExceptionHandler { _, e -> onError(e) }, o.lifecycle)

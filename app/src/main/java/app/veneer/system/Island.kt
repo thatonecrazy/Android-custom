@@ -70,6 +70,11 @@ internal fun islandWindowFlags(panelOpen: Boolean, touchable: Boolean = true): I
  * which takes the island down instead of Veneer.
  */
 internal class IslandFrame(context: Context) : FrameLayout(context) {
+    private companion object {
+        /** How soon after a touch on the island a touch elsewhere is still counted as part of it. */
+        const val OUTSIDE_GRACE_MS = 250L
+    }
+
     var onOutside: (() -> Unit)? = null
     var onBack: (() -> Unit)? = null
     var onError: ((Throwable) -> Unit)? = null
@@ -114,7 +119,14 @@ internal class IslandFrame(context: Context) : FrameLayout(context) {
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         if (failed) return setMeasuredDimension(1, 1)
         try {
-            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            // The island always gets the whole screen to measure in. Android first offers a window that
+            // wraps its contents only a dialog's width (320 dp), then more; the island would change size
+            // between the two over and over, which kept it moving and flickering.
+            val screen = resources.displayMetrics
+            super.onMeasure(
+                MeasureSpec.makeMeasureSpec(screen.widthPixels, MeasureSpec.AT_MOST),
+                MeasureSpec.makeMeasureSpec(screen.heightPixels, MeasureSpec.AT_MOST),
+            )
         } catch (e: Throwable) {
             fail(e)
             setMeasuredDimension(1, 1)
@@ -139,10 +151,22 @@ internal class IslandFrame(context: Context) : FrameLayout(context) {
         }
     }
 
+    /** The last touch on the island itself: when it went down, and when it ended. */
+    private var touchDownAt = -1L
+    private var touchEndedAt = -1L
+
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         if (ev.actionMasked == MotionEvent.ACTION_OUTSIDE) {
-            onOutside?.invoke()
+            // The same touch that just opened the island (Android can report it as "outside" while the
+            // window changes size), or one right after it, isn't a tap somewhere else.
+            val sameTouch = ev.downTime == touchDownAt
+            val justTouched = touchEndedAt >= 0 && ev.eventTime - touchEndedAt in 0..OUTSIDE_GRACE_MS
+            if (!sameTouch && !justTouched) onOutside?.invoke()
             return true
+        }
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> touchDownAt = ev.downTime
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> touchEndedAt = ev.eventTime
         }
         if (failed) return false
         return try {

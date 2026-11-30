@@ -424,6 +424,19 @@ enum class IslandAction(val label: String) {
     Nothing("Nothing"),
 }
 
+/** What shows behind the lock screen player. */
+@Serializable
+enum class LockBackground(val label: String) {
+    /** The wallpaper Android shows behind apps. */
+    Wallpaper("Wallpaper"),
+
+    /** A picture picked in Veneer. */
+    Picture("Your picture"),
+}
+
+/** How long the music island can stay after a pause: 30 seconds, 1:30, 3 minutes or 5 minutes. */
+val MUSIC_LINGER_CHOICES = listOf(30, 90, 180, 300)
+
 /**
  * The island: a small pill always on screen over the front camera, that grows to show charging,
  * music, notifications, calls, timers and alarms, then shrinks back.
@@ -451,6 +464,16 @@ data class IslandConfig(
     val hideInFullScreen: Boolean = false,
     /** The full-size music player on the lock screen while music plays. */
     val lockPlayer: Boolean = true,
+    /** What shows behind the lock screen player: the wallpaper, or a picture picked in Veneer. */
+    val lockBackground: LockBackground = LockBackground.Wallpaper,
+    /** The picture for [LockBackground.Picture]: a stored file name, or null before one is picked. */
+    val lockPicture: String? = null,
+    /** How much of the background shows through the player, 0 (solid dark) to 100 (fully visible). */
+    val lockTransparency: Int = 50,
+    /** Blurs the background behind the player. */
+    val lockBlur: Boolean = true,
+    /** How long the music island stays after the music is paused, in seconds, before going back to the idle island. */
+    val musicLingerSeconds: Int = 90,
 
     // Look
     val background: Int = 0xFF000000.toInt(),
@@ -486,6 +509,7 @@ data class IslandConfig(
     /** Look and behavior back to how they started; on/off, app choices and tiles stay. */
     fun resetLookAndBehavior(): IslandConfig = IslandConfig(
         enabled = enabled,
+        lockPicture = lockPicture,
         mediaKinds = mediaKinds,
         mediaApps = mediaApps,
         quickActions = quickActions,

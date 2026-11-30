@@ -15,6 +15,7 @@ import app.veneer.system.IslandStatus
 import app.veneer.system.NotificationDotsService
 import app.veneer.system.WallpaperShuffler
 import app.veneer.system.LyricsRepository
+import app.veneer.system.UpdateCheckJob
 import app.veneer.system.Updater
 import app.veneer.system.WeatherRepository
 import kotlinx.coroutines.CoroutineScope
@@ -41,8 +42,14 @@ class VeneerApp : Application() {
     lateinit var weather: WeatherRepository
         private set
 
+    private val realUpdater: Updater by lazy { Updater(this) }
+
+    /** Tests put an updater with a made-up GitHub here. */
+    @androidx.annotation.VisibleForTesting
+    var updaterForTest: Updater? = null
+
     /** Checks GitHub for newer versions of Veneer and installs them. */
-    val updater: Updater by lazy { Updater(this) }
+    val updater: Updater get() = updaterForTest ?: realUpdater
 
     /** Lyrics for the island's music card, kept on the phone once found. */
     val lyrics: LyricsRepository by lazy { LyricsRepository(File(filesDir, "lyrics")) }
@@ -68,6 +75,8 @@ class VeneerApp : Application() {
             apps.packageChanges.collect { icons.onPackageChanged(it) }
         }
         IslandStatus.load(this)
+        // The daily look for a new version, in Safe Mode too: an update may be what fixes a crash.
+        runCatching { UpdateCheckJob.schedule(this, updater.autoCheck) }
         if (!CrashGuard.safeMode) startExtras()
     }
 

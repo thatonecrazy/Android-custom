@@ -14,6 +14,18 @@
         <item name="android:windowNoTitle">true</item>
     </style>
 
+    <!-- The lock screen player. It covers the lock screen completely (not see-through to Android, so
+         the lock screen's clock and notifications never show), with the wallpaper behind its own see-through
+         background. No animation and no placeholder window: it's in place before the screen turns on. -->
+    <style name="Theme.Veneer.LockPlayer">
+        <item name="android:windowShowWallpaper">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowIsTranslucent">false</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:windowDisablePreview">true</item>
+    </style>
+
     <!-- Customize also shows the wallpaper, so the live preview sits on the real background. -->
     <style name="Theme.Veneer.Customize">
         <item name="android:windowShowWallpaper">true</item>

@@ -19,6 +19,10 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.isVisible
 import androidx.core.view.WindowInsetsCompat
 import app.veneer.system.CrashGuard
+import app.veneer.system.UpdateProblem
+import app.veneer.system.Updater
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 /**
  * What Veneer shows instead of the home screen after it crashed or froze twice right after
@@ -32,6 +36,7 @@ internal object SafeModeScreen {
     const val HIDE_DETAILS = "Hide crash details"
     const val TRY_NORMAL = "Try normal mode again"
     const val COPY = "Copy"
+    const val CHECK_UPDATES = "Check for updates"
 
     fun create(activity: Activity, onTryNormal: () -> Unit): View {
         val density = activity.resources.displayMetrics.density
@@ -107,6 +112,8 @@ internal object SafeModeScreen {
         column.addView(details)
         gap(8)
         column.addView(button(TRY_NORMAL, onTryNormal), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        gap(24)
+        addUpdates(activity, column, ::text, ::button, ::gap)
         gap(16)
         column.addView(
             text("If it stops working again right away, Veneer comes back here, so you're never locked out.", 13f, alpha = 0.6f).apply {
@@ -125,6 +132,82 @@ internal object SafeModeScreen {
                 insets
             }
         }
+    }
+
+    /**
+     * "Update Veneer": a newer version may be what fixes the crash, so Safe Mode can install it
+     * too, with the same steps and messages as Customize → Updates.
+     */
+    private fun addUpdates(
+        activity: Activity,
+        column: LinearLayout,
+        text: (String, Float, Boolean, Float) -> TextView,
+        button: (String, () -> Unit) -> Button,
+        gap: (Int) -> Unit,
+    ) {
+        val updater = activity.veneer.updater
+        column.addView(text("Update Veneer", 14f, true, 0.9f))
+        gap(4)
+        val status = text("A newer version may fix what keeps going wrong.", 15f, false, 0.8f)
+        column.addView(status)
+        gap(8)
+        var action: () -> Unit = { updater.checkNow() }
+        val updateButton = button(CHECK_UPDATES) { action() }
+        column.addView(updateButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        fun show(line: String, label: String?, onTap: () -> Unit = {}) {
+            status.text = line
+            updateButton.isVisible = label != null
+            updateButton.isEnabled = true
+            if (label != null) updateButton.text = label
+            action = onTap
+        }
+        fun render(s: Updater.State) = when (s) {
+            Updater.State.Idle -> show("A newer version may fix what keeps going wrong.", CHECK_UPDATES) { updater.checkNow() }
+            Updater.State.Checking -> {
+                show("Checking GitHub for a newer version…", CHECK_UPDATES)
+                updateButton.isEnabled = false
+            }
+            is Updater.State.UpToDate -> show("You have the newest version (Veneer ${updater.currentVersion}).", "Check again") { updater.checkNow() }
+            is Updater.State.Available -> show(
+                "Veneer ${s.release.version} is ready. ${s.release.headline}".trim() + (s.note?.let { "\n$it" } ?: ""),
+                "Download and install",
+            ) { updater.startUpdate() }
+            is Updater.State.Downloading -> show("Downloading Veneer ${s.release.version}… ${(s.progress * 100).toInt()}%", "Cancel") { updater.cancelDownload() }
+            is Updater.State.NeedsPermission -> show(
+                "One more step: Android needs your OK. Turn on \"Allow from this source\" for Veneer, then come back.",
+                "Open setting",
+            ) { updater.allowInstalls(activity) }
+            is Updater.State.Installing -> if (s.confirm != null) {
+                show("Confirm the install in Android's window.", "Show Android's window") {
+                    runCatching { activity.startActivity(Intent(s.confirm).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                }
+            } else {
+                show("Installing Veneer ${s.release.version}… Veneer opens again when it's done.", null)
+            }
+            is Updater.State.Failed -> {
+                val fix = s.problem.fix
+                show("${s.problem.title}. ${s.problem.detail}" + (s.problem.said?.let { "\nAndroid said: $it" } ?: ""), fix.label.takeIf { fix != UpdateProblem.Fix.None }) {
+                    when (fix) {
+                        UpdateProblem.Fix.CheckAgain -> updater.checkNow()
+                        UpdateProblem.Fix.Retry, UpdateProblem.Fix.InstallAgain -> updater.startUpdate()
+                        UpdateProblem.Fix.AllowInstalls -> updater.allowInstalls(activity)
+                        UpdateProblem.Fix.None -> Unit
+                    }
+                }
+            }
+        }
+        var watching: Job? = null
+        column.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {
+                watching = activity.veneer.scope.launch { updater.state.collect { render(it) } }
+            }
+
+            override fun onViewDetachedFromWindow(v: View) {
+                watching?.cancel()
+            }
+        })
+        // Back from Android's "Install unknown apps" switch: carry on with the install.
+        column.viewTreeObserver.addOnWindowFocusChangeListener { focused -> if (focused) updater.continueIfAllowed() }
     }
 
     /** Android's page for picking the home app, or the closest page this phone has. */

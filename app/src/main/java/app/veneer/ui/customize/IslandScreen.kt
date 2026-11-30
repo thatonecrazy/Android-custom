@@ -76,6 +76,15 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.zIndex
+import android.app.WallpaperManager
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.compose.material.icons.filled.Image
+import app.veneer.data.LockBackground
+import app.veneer.data.MUSIC_LINGER_CHOICES
+import app.veneer.system.WidgetPhotos
+import app.veneer.ui.common.FloatSliderRow
+import app.veneer.ui.lock.LockBackdrops
+import kotlinx.coroutines.launch
 import app.veneer.data.MediaKind
 import app.veneer.data.QuickTile
 import app.veneer.system.LyricLine
@@ -177,6 +186,28 @@ fun IslandScreen(state: LauncherState, apps: List<AppEntry>, onBack: () -> Unit)
     val app = context.veneer
     val config = state.island
     fun update(transform: (IslandConfig) -> IslandConfig) = app.store.update { it.copy(island = transform(it.island)) }
+
+    // A picture for behind the lock screen player, kept in Veneer's own storage.
+    val pickLockPicture = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) app.scope.launch {
+            val name = WidgetPhotos.save(context, uri) ?: run {
+                Toast.makeText(context, "Couldn't read that picture", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            val old = app.store.current.island.lockPicture
+            update { it.copy(lockBackground = LockBackground.Picture, lockPicture = name) }
+            if (old != null && old != name) runCatching { WidgetPhotos.file(context, old).delete() }
+        }
+    }
+    fun chooseLockPicture() = pickLockPicture.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+    val separateLockWallpaper = remember {
+        runCatching {
+            val wallpapers = WallpaperManager.getInstance(context)
+            val lock = wallpapers.getWallpaperId(WallpaperManager.FLAG_LOCK)
+            lock >= 0 && lock != wallpapers.getWallpaperId(WallpaperManager.FLAG_SYSTEM)
+        }.getOrDefault(false)
+    }
+    val windowBlur = remember { LockBackdrops.windowBlurAvailable(context) }
 
     // What the island needs, read again when the page comes back and every second while it's open.
     var overlay by remember { mutableStateOf(IslandRunner.canDrawOverlays(context)) }
@@ -394,6 +425,13 @@ fun IslandScreen(state: LauncherState, apps: List<AppEntry>, onBack: () -> Unit)
                 Text("What opens it", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp))
                 SwitchRow("Charging", config.charging, "The battery level when you plug in") { b -> update { it.copy(charging = b) } }
                 SwitchRow("Music", config.music, "The song's cover and moving bars while music plays") { b -> update { it.copy(music = b) } }
+                if (config.music) {
+                    Box(Modifier.testTag("musicLinger")) {
+                        ChoiceRow("Keep music showing after pause", MUSIC_LINGER_CHOICES, config.musicLingerSeconds, ::lingerLabel) { v ->
+                            update { it.copy(musicLingerSeconds = v) }
+                        }
+                    }
+                }
                 SwitchRow("Lyrics", config.lyrics, "Looks the song up on lrclib.net when you open lyrics") { b -> update { it.copy(lyrics = b) } }
                 SwitchRow("Notifications", config.notifications, "New messages pop up for a moment. On the lock screen it only says something arrived.") { b ->
                     update { it.copy(notifications = b) }
@@ -442,9 +480,51 @@ fun IslandScreen(state: LauncherState, apps: List<AppEntry>, onBack: () -> Unit)
                 SwitchRow(
                     "Lock screen player",
                     config.lockPlayer,
-                    "While music plays, the full player is already on the lock screen when you turn the screen on. Only the music can be controlled until you unlock.",
+                    "While music plays, the full player is there as soon as the screen turns on. Only the music works until you unlock.",
                     icon = Icons.Filled.MusicNote,
                 ) { on -> update { it.copy(lockPlayer = on) } }
+                if (config.lockPlayer) {
+                    ChoiceRow("Background", LockBackground.entries, config.lockBackground, { it.label }) { b ->
+                        if (b == LockBackground.Picture && config.lockPicture == null) chooseLockPicture() else update { it.copy(lockBackground = b) }
+                    }
+                    if (config.lockBackground == LockBackground.Picture) {
+                        ClickRow(
+                            if (config.lockPicture == null) "Choose a picture" else "Change the picture",
+                            "Shows behind the player instead of the wallpaper",
+                            icon = Icons.Filled.Image,
+                        ) { chooseLockPicture() }
+                    }
+                    Box(Modifier.testTag("lockTransparency")) {
+                        FloatSliderRow("Background transparency", config.lockTransparency / 100f, 0f..1f, { "${(it * 100).roundToInt()}%" }) { v ->
+                            update { it.copy(lockTransparency = (v * 100).roundToInt().coerceIn(0, 100)) }
+                        }
+                    }
+                    NoteText("0% is solid dark; 100% shows the ${if (config.lockBackground == LockBackground.Picture) "picture" else "wallpaper"} fully.")
+                    val canBlur = config.lockBackground == LockBackground.Picture || windowBlur
+                    SwitchRow(
+                        "Blur",
+                        config.lockBlur,
+                        when {
+                            config.lockBackground == LockBackground.Picture -> "Softens the picture behind the player"
+                            windowBlur -> "Softens the wallpaper behind the player"
+                            else -> "This phone can't blur the wallpaper right now"
+                        },
+                    ) { b -> update { it.copy(lockBlur = b) } }
+                    if (!canBlur && config.lockBlur) {
+                        NoteText("Blurring the wallpaper behind an app needs Android 12 or newer, and power saving turns it off. A picture you choose under Your picture is always blurred.")
+                    }
+                    if (config.lockBackground == LockBackground.Wallpaper) {
+                        NoteText(
+                            "Only your wallpaper shows through: the lock screen's clock, notifications and Now Bar stay hidden behind the player. " +
+                                "Android lets apps show the home screen wallpaper, not a separate lock screen one" +
+                                if (separateLockWallpaper) {
+                                    ". Your lock screen has its own wallpaper, so to see that picture here, pick it under Your picture."
+                                } else {
+                                    "; if your lock screen has its own wallpaper, pick that picture under Your picture."
+                                },
+                        )
+                    }
+                }
             }
         }
         if (config.lockPlayer && !overlay && !accessibility) {
@@ -964,6 +1044,8 @@ private fun islandChange(old: IslandConfig, new: IslandConfig, current: Sample, 
         new.alarms != old.alarms -> Sample.Timer to if (new.alarms) null else off("Timers and alarms", "Off: no timers, ringing alarms or alarm bubble")
         new.calls != old.calls -> Sample.Call to if (new.calls) null else off("Calls", "Off: calls leave the island as it is")
         new.popSeconds != old.popSeconds -> Sample.Message to PreviewNote("Pop-ups", "Stay open for ${new.popSeconds} seconds", Icons.Filled.Timer)
+        new.musicLingerSeconds != old.musicLingerSeconds ->
+            Sample.Music to PreviewNote("After a pause", "The music island stays for ${lingerLabel(new.musicLingerSeconds)}, then shrinks", Icons.Filled.Timer)
         new.tapAction != old.tapAction -> null to PreviewNote("Tap", new.tapAction.label, Icons.Filled.TouchApp)
         new.longPressAction != old.longPressAction -> null to PreviewNote("Long press", new.longPressAction.label, Icons.Filled.TouchApp)
         new.hideInFullScreen != old.hideInFullScreen -> null to PreviewNote(
@@ -1106,4 +1188,11 @@ private fun ReorderableTiles(tiles: List<QuickTile>, onMove: (Int, Int) -> Unit,
             }
         }
     }
+}
+
+/** "30 seconds", "1:30", "3 minutes", "5 minutes". */
+internal fun lingerLabel(seconds: Int): String = when {
+    seconds < 60 -> "$seconds seconds"
+    seconds % 60 == 0 -> if (seconds == 60) "1 minute" else "${seconds / 60} minutes"
+    else -> "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
 }

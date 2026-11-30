@@ -63,6 +63,9 @@ import app.veneer.system.kind
 import app.veneer.ui.island.IslandContent
 import app.veneer.ui.island.IslandHost
 import app.veneer.ui.island.IslandView
+import app.veneer.ui.island.rememberMusicLinger
+import app.veneer.ui.island.RECORD_TURN_MS
+import androidx.compose.runtime.mutableIntStateOf
 import app.veneer.ui.island.LyricsState
 import app.veneer.ui.island.LyricsView
 import app.veneer.ui.island.MusicControls
@@ -174,16 +177,117 @@ class IslandTest {
 
     // --- Media: cover art ------------------------------------------------------------------------
 
+    /** Where a point of the round cover is, as fractions of the music pill: [dx] and [dy] from its middle, in radii. */
+    private fun coverPoint(dx: Float, dy: Float): Pair<Float, Float> {
+        val pill = bounds("musicPill")
+        val cover = bounds("musicCover")
+        val r = cover.width / 2
+        return ((cover.center.x + dx * r - pill.left) / pill.width) to ((cover.center.y + dy * r - pill.top) / pill.height)
+    }
+
+    private fun Bitmap.atCover(dx: Float, dy: Float): Int = coverPoint(dx, dy).let { (x, y) -> at(x, y) }
+
+    /** A cover that's red on its left half and blue on its right half, so turning shows. */
+    private fun halves(): ImageBitmap = createBitmap(64, 64).apply {
+        eraseColor(Color.BLUE)
+        android.graphics.Canvas(this).drawRect(0f, 0f, 32f, 64f, android.graphics.Paint().apply { color = Color.RED })
+    }.asImageBitmap()
+
     @Test
-    fun coverArtFillsThePillDarkenedAboutThirtyPercent() {
+    fun theCoverIsASmallRoundRecordOnTheLeftWithTheBarsOnTheRight() {
         rule.setContent { IslandView(config, accent, music("Song", solid(Color.RED)), null) }
         rule.waitForIdle()
-        val pill = capture("musicPill")
-        // Red art under a 30% black layer: about 70% red, across the pill and up to its top edge.
-        assertTrue(near(pill.at(0.25f, 0.5f), 178, 0, 0))
-        assertTrue(near(pill.at(0.5f, 0.06f), 178, 0, 0))
-        // The music bars stay visible on top, in the highlight color.
-        assertTrue(pill.count { greenish(it) } > 20)
+        val pill = bounds("musicPill")
+        val cover = bounds("musicCover")
+        // Small, round, at the left end: not stretched across the island.
+        assertTrue("small: ${cover.width} of ${pill.width}", cover.width < pill.width * 0.2f)
+        assertEquals("round", cover.width, cover.height, 1f)
+        assertTrue("on the left", cover.left - pill.left < cover.width * 0.3f)
+        val shot = capture("musicPill")
+        fun hex(c: Int) = Integer.toHexString(c)
+        // The cover shows as it is, not darkened.
+        assertTrue(hex(shot.atCover(-0.55f, 0f)), near(shot.atCover(-0.55f, 0f), 255, 0, 0, tol = 40))
+        // Round: the corner of its square is the island's black, and so is the middle of the island.
+        val corner = shot.atCover(-0.92f, -0.92f)
+        assertFalse(hex(corner), Color.red(corner) > 200 && Color.green(corner) < 80)
+        assertTrue(hex(shot.at(0.5f, 0.5f)), near(shot.at(0.5f, 0.5f), 0, 0, 0, tol = 30))
+        // The music bars on the right, in the highlight color.
+        val bars = bounds("musicBars")
+        assertTrue("bars on the right", bars.left > pill.left + pill.width * 0.75f)
+        assertTrue(shot.count { greenish(it) } > 20)
+    }
+
+    @Test
+    fun theCoverTurnsLikeARecordWhilePlayingAndStopsWhenPaused() {
+        var playing by mutableStateOf(true)
+        // The clock is stepped by hand from the start, so the never-ending turning runs in the test.
+        rule.mainClock.autoAdvance = false
+        rule.setContent { IslandView(config, accent, music("Song", halves(), playing = playing), null) }
+        advance(16)
+        val start = capture("musicPill").atCover(-0.55f, 0f)
+        assertTrue("red on the left to begin with", Color.red(start) > Color.blue(start) + 100)
+        // Half a turn takes 4 seconds: the blue half is on the left now.
+        advance(RECORD_TURN_MS / 2L)
+        val half = capture("musicPill").atCover(-0.55f, 0f)
+        assertTrue("turned half way round", Color.blue(half) > Color.red(half) + 100)
+
+        // Paused: it stays where it is.
+        playing = false
+        advance(32)
+        val paused = capture("musicPill")
+        val before = paused.atCover(-0.55f, 0f) to paused.atCover(0f, -0.55f)
+        advance(3_000)
+        val later = capture("musicPill")
+        assertEquals(before, later.atCover(-0.55f, 0f) to later.atCover(0f, -0.55f))
+        // Played again: it carries on turning from there.
+        playing = true
+        advance(2_000)
+        val again = capture("musicPill")
+        assertTrue("turning again", (again.atCover(-0.55f, 0f) to again.atCover(0f, -0.55f)) != before)
+    }
+
+    @Test
+    fun pausedMusicStaysForTheChosenTimeThenTheIslandRests() {
+        var paused by mutableStateOf(false)
+        var seconds by mutableIntStateOf(90)
+        var lingering = false
+        rule.mainClock.autoAdvance = false
+        rule.setContent { lingering = rememberMusicLinger(paused, "com.example.music", seconds) }
+        fun wait(ms: Long) {
+            rule.mainClock.advanceTimeBy(ms)
+            rule.waitForIdle()
+            // A change is drawn on the next frame.
+            rule.mainClock.advanceTimeByFrame()
+            rule.waitForIdle()
+        }
+        wait(16)
+        assertFalse(lingering)
+        // Paused: 1:30 of the music island, then the resting island.
+        paused = true
+        wait(16)
+        assertTrue(lingering)
+        wait(88_000)
+        assertTrue("still there at 1:28", lingering)
+        wait(3_000)
+        assertFalse("gone after 1:30", lingering)
+        // Played and paused again: another full 1:30.
+        paused = false
+        wait(16)
+        paused = true
+        wait(16)
+        assertTrue(lingering)
+        wait(60_000)
+        assertTrue(lingering)
+        // Set to 30 seconds in Customize > Island.
+        paused = false
+        seconds = 30
+        wait(16)
+        paused = true
+        wait(16)
+        wait(29_000)
+        assertTrue("30 seconds: still there at 0:29", lingering)
+        wait(2_000)
+        assertFalse("30 seconds: gone at 0:31", lingering)
     }
 
     @Test
@@ -204,15 +308,16 @@ class IslandTest {
         rule.mainClock.autoAdvance = false
         content = music("Two", solid(Color.BLUE))
         advance(144)
+        // Inside the round cover: the old one leaving on the left, the new one coming in on the right.
         val mid = capture("musicPill")
-        val left = mid.at(0.25f, 0.1f)
-        val right = mid.at(0.9f, 0.1f)
+        val left = mid.atCover(-0.55f, 0f)
+        val right = mid.atCover(0.55f, 0f)
         assertTrue("old cover still on the left", Color.red(left) > Color.blue(left))
         assertTrue("new cover coming in on the right", Color.blue(right) > Color.red(right) + 60)
         advance(500)
         val end = capture("musicPill")
-        assertTrue(near(end.at(0.25f, 0.5f), 0, 0, 178))
-        assertTrue(near(end.at(0.04f, 0.1f), 0, 0, 178))
+        assertTrue(near(end.atCover(-0.55f, 0f), 0, 0, 255, tol = 40))
+        assertTrue(near(end.atCover(0.55f, 0f), 0, 0, 255, tol = 40))
     }
 
     @Test
@@ -243,7 +348,7 @@ class IslandTest {
     // --- Animations ------------------------------------------------------------------------------
 
     @Test
-    fun resizeWaitsForTheFadeOvershootsThenShowsTheNewContents() {
+    fun resizingIsOneSmoothMotionWithTheContentsCrossfading() {
         var content by mutableStateOf<IslandContent>(IslandContent.Idle)
         rule.setContent { IslandView(config, accent, content, null) }
         rule.waitForIdle()
@@ -251,28 +356,32 @@ class IslandTest {
         rule.mainClock.autoAdvance = false
         content = IslandContent.Charging(76)
         val widths = mutableListOf<Int>()
-        var greenAt150 = -1
+        var greenEarly = -1
         for (step in 1..30) {
             advance(16)
             widths += width("islandBody")
-            if (step == 9) greenAt150 = capture("islandBody").count { greenish(it) }
+            if (step == 3) greenEarly = capture("islandBody").count { greenish(it) }
         }
         val final = widths.last()
-        assertEquals("keeps its size while the old contents fade out", idle, widths[2])
-        assertTrue("grows past its new size before settling", widths.max() > final)
         assertTrue(final > idle * 2)
-        assertEquals("new contents stay hidden while it grows", 0, greenAt150)
-        assertTrue("new contents show once it's grown", capture("islandBody").count { greenish(it) } > 50)
+        assertTrue("it starts moving right away: $widths", widths[3] > idle)
+        assertTrue("one motion, only ever growing: $widths", widths.zipWithNext().all { (a, b) -> b >= a })
+        assertTrue("no bounce past its new size: $widths", widths.all { it <= final })
+        assertTrue("there in about 300 ms: $widths", widths.indexOfFirst { it == final } + 1 <= 21)
+        assertEquals("the new contents are hidden at first", 0, greenEarly)
+        assertTrue("and show once it's grown", capture("islandBody").count { greenish(it) } > 50)
 
-        // Shrinking: the contents fade first, then the island shrinks.
-        advance(300)
-        val settled = width("islandBody")
-        assertEquals(final.toFloat(), settled.toFloat(), 2f)
+        // Shrinking: the same motion back.
         content = IslandContent.Idle
-        advance(48)
-        assertEquals("contents fade before it shrinks", settled, width("islandBody"))
-        advance(500)
-        assertEquals(idle.toFloat(), width("islandBody").toFloat(), 2f)
+        val back = mutableListOf<Int>()
+        for (step in 1..30) {
+            advance(16)
+            back += width("islandBody")
+        }
+        assertEquals(idle.toFloat(), back.last().toFloat(), 2f)
+        assertTrue("only ever shrinking: $back", back.zipWithNext().all { (a, b) -> b <= a })
+        assertTrue("never smaller than the resting pill: $back", back.all { it >= idle - 2 })
+        assertTrue("back in about 300 ms: $back", back.indexOfFirst { abs(it - idle) <= 2 } + 1 <= 21)
     }
 
     @Test
@@ -359,13 +468,29 @@ class IslandTest {
         val islandBottom = bounds("islandBody").bottom
         rule.mainClock.autoAdvance = false
         open = true
-        advanceUntilShown("quickPanel")
-        while (bounds("quickPanel").height < 1f) advance(16)
-        val early = bounds("quickPanel")
+        advanceUntilShown("islandDropDown")
+        advance(64)
+        val earlyRoom = bounds("islandDropDown")
+        val early = capture("islandDropDown")
         advance(500)
-        val done = bounds("quickPanel")
-        assertTrue("it unfolds: shorter at first", early.height < done.height * 0.8f)
-        assertTrue("from the island downward", done.top >= islandBottom)
+        val doneRoom = bounds("islandDropDown")
+        val done = capture("islandDropDown")
+        // It takes all its room at once, so its window is resized once, not on every frame...
+        assertEquals(doneRoom.height, earlyRoom.height, 1f)
+        assertTrue("under the island", doneRoom.top >= islandBottom)
+        // ...and unfolds into it from the island downward: the top shows before the bottom.
+        val background = early.getPixel(1, early.height - 2)
+        fun drawn(b: Bitmap, from: Float, to: Float): Int {
+            var n = 0
+            for (y in (b.height * from).toInt() until (b.height * to).toInt()) for (x in 0 until b.width) {
+                val c = b.getPixel(x, y)
+                if (abs(Color.red(c) - Color.red(background)) + abs(Color.green(c) - Color.green(background)) + abs(Color.blue(c) - Color.blue(background)) > 60) n++
+            }
+            return n
+        }
+        assertTrue("the top is showing", drawn(early, 0.05f, 0.3f) > 0)
+        assertEquals("the bottom isn't yet", 0, drawn(early, 0.75f, 0.95f))
+        assertTrue("then all of it", drawn(done, 0.75f, 0.95f) > 0)
 
         // A tap bounces the tile, and its color fills from the center out.
         val full = bounds("tileCircle-Flashlight").width

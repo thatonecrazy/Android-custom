@@ -26,6 +26,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import android.view.WindowManager
+import app.veneer.data.LockBackground
+import app.veneer.system.WidgetPhotos
 import app.veneer.system.LockMusic
 import app.veneer.system.LockMusicAction
 import app.veneer.system.LockPlayer
@@ -213,7 +216,96 @@ class LockPlayerTest {
         assertNull(shadowOf(app).nextStartedActivity)
     }
 
+    @Test
+    fun aPhoneThatLocksAMomentLaterStillGetsThePlayerBeforeTheScreenTurnsOn() {
+        // Samsung phones report the lock a little after the screen goes off.
+        keyguard.setKeyguardLocked(false)
+        LockPlayer.playingForTest = true
+        LockPlayer.screenOff(app)
+        idleFor(600)
+        assertNull("not locked yet: nothing opens", shadowOf(app).nextStartedActivity)
+        keyguard.setKeyguardLocked(true)
+        idleFor(60)
+        val started = shadowOf(app).nextStartedActivity
+        assertEquals(LockPlayerActivity::class.java.name, started?.component?.className)
+        assertTrue("no animation", started!!.flags and Intent.FLAG_ACTIVITY_NO_ANIMATION != 0)
+
+        // The screen turning on right after doesn't open it a second time.
+        LockPlayer.screenOn(app)
+        assertNull(shadowOf(app).nextStartedActivity)
+
+        // A phone that doesn't lock at all within a few seconds: the player doesn't open on its own.
+        keyguard.setKeyguardLocked(false)
+        LockPlayer.screenOff(app)
+        idleFor(5_000)
+        keyguard.setKeyguardLocked(true)
+        idleFor(200)
+        assertNull(shadowOf(app).nextStartedActivity)
+    }
+
+    @Test
+    fun theWindowCoversTheLockScreenWithTheWallpaperBehindAndNoAnimation() {
+        LockPlayer.musicForTest = FakeMusic()
+        ActivityScenario.launch(LockPlayerActivity::class.java).use { scenario ->
+            compose.waitForIdle()
+            scenario.onActivity { activity ->
+                val window = activity.window
+                assertTrue("the wallpaper shows behind", window.attributes.flags and WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER != 0)
+                assertEquals("no open or close animation", 0, window.attributes.windowAnimations)
+                val a = activity.obtainStyledAttributes(intArrayOf(android.R.attr.windowIsTranslucent, android.R.attr.windowDisablePreview))
+                assertFalse("solid to Android, so the lock screen it covers never shows through", a.getBoolean(0, true))
+                assertTrue("no placeholder window before it draws", a.getBoolean(1, false))
+                a.recycle()
+            }
+            // Default: half see-through.
+            compose.onNodeWithTag("lockShade").assertExists()
+            app.store.update { it.copy(island = it.island.copy(lockTransparency = 100)) }
+            compose.waitForIdle()
+            assertTrue("100%: only the wallpaper", compose.onAllNodes(androidx.compose.ui.test.hasTestTag("lockShade")).fetchSemanticsNodes().isEmpty())
+        }
+    }
+
+    @Test
+    fun aPictureFromVeneerShowsBlurredBehindThePlayer() {
+        val name = "lock-test.jpg"
+        WidgetPhotos.file(app, name).outputStream().use { wallpaper().compress(Bitmap.CompressFormat.JPEG, 92, it) }
+        app.store.update { it.copy(island = it.island.copy(lockBackground = LockBackground.Picture, lockPicture = name, lockTransparency = 50, lockBlur = true)) }
+        LockPlayer.musicForTest = FakeMusic()
+        ActivityScenario.launch(LockPlayerActivity::class.java).use { scenario ->
+            compose.waitUntil(5_000) { compose.onAllNodes(androidx.compose.ui.test.hasTestTag("lockPicture")).fetchSemanticsNodes().isNotEmpty() }
+            scenario.onActivity { activity ->
+                assertEquals("the picture fills the screen, so the wallpaper isn't needed", 0, activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
+            }
+            shot("lock-screen-see-through")
+
+            app.store.update { it.copy(island = it.island.copy(lockTransparency = 0)) }
+            compose.waitForIdle()
+            shot("lock-screen-solid")
+
+            app.store.update { it.copy(island = it.island.copy(lockTransparency = 85, lockBlur = false)) }
+            compose.waitUntil(5_000) { compose.onAllNodes(androidx.compose.ui.test.hasTestTag("lockPicture")).fetchSemanticsNodes().isNotEmpty() }
+            compose.waitForIdle()
+            shot("lock-screen-sharp-picture")
+        }
+    }
+
     private companion object {
+        /** A made-up wallpaper: a sunset with hills, so blur and see-through are easy to tell apart. */
+        fun wallpaper(): Bitmap {
+            val w = 540
+            val h = 1170
+            val bitmap = createBitmap(w, h)
+            val canvas = Canvas(bitmap)
+            canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), Paint().apply { shader = LinearGradient(0f, 0f, 0f, h.toFloat(), 0xFF1E3C72.toInt(), 0xFFFF9A62.toInt(), Shader.TileMode.CLAMP) })
+            canvas.drawCircle(w * 0.7f, h * 0.45f, 90f, Paint().apply { color = 0xFFFFE08A.toInt(); isAntiAlias = true })
+            val hills = Paint().apply { color = 0xFF2E7D5B.toInt(); isAntiAlias = true }
+            canvas.drawCircle(w * 0.2f, h * 1.05f, w * 0.6f, hills)
+            canvas.drawCircle(w * 0.95f, h * 1.1f, w * 0.55f, Paint().apply { color = 0xFF1F5E44.toInt(); isAntiAlias = true })
+            val stripe = Paint().apply { color = 0x66FFFFFF; strokeWidth = 6f }
+            for (i in 0 until 12) canvas.drawLine(0f, h * 0.1f + i * 40f, w.toFloat(), h * 0.12f + i * 40f, stripe)
+            return bitmap
+        }
+
         /** A made-up cover: a warm gradient, so the background picks up its colors. */
         fun cover(): ImageBitmap {
             val size = 300

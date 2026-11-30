@@ -151,8 +151,15 @@ fun IslandHost() {
         onDispose { runCatching { context.unregisterReceiver(receiver) } }
     }
 
-    // Only music changes the island; a video leaves it as it is. The open card stays while paused.
-    val music = nowPlaying?.takeIf { showsMusic(it.kind, it.playing, open) }
+    // Only music changes the island; a video leaves it as it is. Paused, the music island stays for a
+    // while (Customize → Island), still, then goes back to resting; the open card stays while it's open.
+    val np = nowPlaying
+    val lingering = rememberMusicLinger(
+        paused = np != null && np.kind == MediaKind.Music && !np.playing,
+        song = np?.packageName,
+        seconds = config.musicLingerSeconds,
+    )
+    val music = np?.takeIf { showsMusic(it.kind, it.playing, open, lingering) }
     LaunchedEffect(music == null) { if (music == null) open = false }
 
     // Lyrics: looked up only when opened, and they follow the song's position while it plays.
@@ -393,8 +400,29 @@ fun IslandHost() {
 /** The quick settings in the open music card. */
 private val CARD_TILES = listOf(QuickTile.Wifi, QuickTile.Bluetooth, QuickTile.Flashlight, QuickTile.DoNotDisturb)
 
-/** Only music changes the island; a video leaves it as it is. The open card stays while the song is paused. */
-internal fun showsMusic(kind: MediaKind, playing: Boolean, cardOpen: Boolean): Boolean = kind == MediaKind.Music && (playing || cardOpen)
+/**
+ * Only music changes the island; a video leaves it as it is. Paused, it stays while [lingering]
+ * (for a while after the pause) and while its card is open.
+ */
+internal fun showsMusic(kind: MediaKind, playing: Boolean, cardOpen: Boolean, lingering: Boolean = false): Boolean =
+    kind == MediaKind.Music && (playing || cardOpen || lingering)
+
+/**
+ * True for [seconds] after the music pauses, so the music island stays (with the cover and bars
+ * still) for that long before going back to resting. Playing again before then picks right back up,
+ * and the next pause starts the time again.
+ */
+@Composable
+internal fun rememberMusicLinger(paused: Boolean, song: String?, seconds: Int): Boolean {
+    // A new pause (or another app's music) starts fresh, from this very frame.
+    val over = remember(paused, song) { mutableStateOf(false) }
+    LaunchedEffect(over, seconds) {
+        if (!paused) return@LaunchedEffect
+        delay(seconds.coerceAtLeast(1) * 1000L)
+        over.value = true
+    }
+    return paused && !over.value
+}
 
 /** Lyrics are for music only, and only while the setting is on. */
 internal fun lyricsAllowed(setting: Boolean, kind: MediaKind): Boolean = setting && kind == MediaKind.Music

@@ -21,6 +21,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.veneer.data.LockBackground
+import app.veneer.ui.lock.LockBackdrop
+import app.veneer.ui.lock.LockBackdrops
 import app.veneer.system.ControllerMusic
 import app.veneer.system.LockMusic
 import app.veneer.system.LockPlayer
@@ -29,6 +35,8 @@ import app.veneer.ui.island.LyricsState
 import app.veneer.ui.launcher.rememberNowPlaying
 import app.veneer.ui.lock.LockPlayerScreen
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 
 /**
  * The full-size music player on the lock screen (see [LockPlayer] for when it opens). It shows
@@ -43,6 +51,14 @@ class LockPlayerActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         super.onCreate(savedInstanceState)
+        // It appears and goes with no animation: it's put in place while the screen is off.
+        if (Build.VERSION.SDK_INT >= 34) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, 0, 0)
+            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
+        } else {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+        }
         // Over the lock screen, without unlocking it and without turning the screen on by itself.
         if (Build.VERSION.SDK_INT >= 27) {
             setShowWhenLocked(true)
@@ -52,7 +68,17 @@ class LockPlayerActivity : ComponentActivity() {
         }
         LockPlayer.shown(this)
         ContextCompat.registerReceiver(this, unlocked, IntentFilter(Intent.ACTION_USER_PRESENT), ContextCompat.RECEIVER_NOT_EXPORTED)
+        // The background is set before the first frame, so it never shows unblurred for a moment.
+        veneer.store.current.island.let { showBehind(picture = it.lockBackground == LockBackground.Picture && it.lockPicture != null, blur = it.lockBlur) }
         setContent {
+            val island = veneer.store.state.collectAsStateWithLifecycle().value.island
+            val usePicture = island.lockBackground == LockBackground.Picture && island.lockPicture != null
+            val picture by produceState<ImageBitmap?>(null, usePicture, island.lockPicture, island.lockBlur) {
+                val name = island.lockPicture
+                value = if (usePicture && name != null) withContext(Dispatchers.IO) { LockBackdrops.load(this@LockPlayerActivity, name, island.lockBlur) } else null
+            }
+            LaunchedEffect(usePicture, island.lockBlur) { showBehind(picture = usePicture, blur = island.lockBlur) }
+            val backdrop = LockBackdrop(island.lockTransparency / 100f, picture)
             val forTest = LockPlayer.musicForTest
             val nowPlaying by rememberNowPlaying(forTest == null)
             val np = nowPlaying
@@ -86,8 +112,30 @@ class LockPlayerActivity : ComponentActivity() {
                     onToggleLyrics = { lyricsOpen = !lyricsOpen },
                     onOutput = { openOutputSwitcher(np?.packageName) },
                     onUnlock = ::unlock,
+                    backdrop = backdrop,
                 )
             }
+        }
+    }
+
+    /**
+     * What's behind the player's see-through background: the wallpaper (blurred by Android on
+     * Android 12 and newer), or nothing when a picture picked in Veneer fills the screen. The
+     * window itself stays solid to Android, so the lock screen it covers never shows through.
+     */
+    private fun showBehind(picture: Boolean, blur: Boolean) {
+        if (picture) window.clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER) else window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
+        if (Build.VERSION.SDK_INT >= 31) {
+            val radius = if (!picture && blur) (BLUR_DP * resources.displayMetrics.density).toInt() else 0
+            runCatching { window.setBackgroundBlurRadius(radius) }
+        }
+    }
+
+    override fun finish() {
+        super.finish()
+        if (Build.VERSION.SDK_INT < 34) {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
         }
     }
 
@@ -126,5 +174,10 @@ class LockPlayerActivity : ComponentActivity() {
         if (runCatching { startActivity(panel) }.isFailure) {
             Toast.makeText(this, "Pick where the sound plays from the quick panel's media output button", Toast.LENGTH_LONG).show()
         }
+    }
+
+    private companion object {
+        /** How strongly the wallpaper behind is blurred. */
+        const val BLUR_DP = 28
     }
 }

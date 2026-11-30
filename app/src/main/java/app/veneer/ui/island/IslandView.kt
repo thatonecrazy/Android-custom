@@ -5,6 +5,15 @@ import android.app.PendingIntent
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.platform.InfiniteAnimationPolicy
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -240,6 +249,11 @@ private class TouchAreas(private val report: ((List<Rect>) -> Unit)?) {
     }
 }
 
+/** What the island showed in the frame before, so a change of layout can fade it out. */
+private class PreviousContent {
+    var content: IslandContent? = null
+}
+
 /** Holds the last drop-down so it can fold away after the island stops asking for it. */
 private class PanelHolder {
     var panel: (@Composable () -> Unit)? = null
@@ -281,21 +295,24 @@ fun IslandView(
     val text = TextStyle(color = fg, fontFamily = font, fontSize = 14.sp)
     val sideways = layout.edge == IslandEdge.Left || layout.edge == IslandEdge.Right
 
-    // Changing layout: contents fade out, the island springs to its new size, then the new contents fade in.
-    var shown by remember { mutableStateOf(content) }
-    val contentAlpha = remember { Animatable(1f) }
-    val drop = remember { Animatable(0f) }
+    // Changing layout, in about 300 ms: from the very frame it changes, the island moves to its new
+    // size in one smooth motion; the old contents fade out on top as it starts, and the new ones fade
+    // in as it arrives. Within the same layout (a new song, a new battery level) changes show right away.
     val key = content.layoutKey()
+    val previous = remember { PreviousContent() }
+    val first = previous.content == null
+    val leavingContent = remember(key) { previous.content?.takeIf { !reduceMotion && it.layoutKey() != key } }
+    val contentAlpha = remember(key) { Animatable(if (first || leavingContent == null) 1f else 0f) }
+    val leavingAlpha = remember(key) { Animatable(1f) }
+    var leavingGone by remember(key) { mutableStateOf(leavingContent == null) }
+    val drop = remember { Animatable(0f) }
+    SideEffect { previous.content = content }
     LaunchedEffect(key) {
-        if (shown.layoutKey() == key) return@LaunchedEffect
-        if (reduceMotion) {
-            shown = content
-            contentAlpha.snapTo(1f)
-            drop.snapTo(0f)
-            return@LaunchedEffect
+        if (leavingContent == null) return@LaunchedEffect
+        launch {
+            leavingAlpha.animateTo(0f, tween(IslandMotion.CONTENT_OUT_MS))
+            leavingGone = true
         }
-        contentAlpha.animateTo(0f, tween(70))
-        shown = content
         if (content is IslandContent.Notification && layout.edge == IslandEdge.Top) {
             // Notifications drop down from the camera with a small bounce.
             launch {
@@ -303,26 +320,44 @@ fun IslandView(
                 drop.animateTo(0f, spring(dampingRatio = 0.42f, stiffness = 650f))
             }
         }
-        delay(170)
-        contentAlpha.animateTo(1f, tween(110))
+        delay(IslandMotion.CONTENT_IN_DELAY_MS)
+        contentAlpha.animateTo(1f, tween(IslandMotion.CONTENT_IN_MS))
     }
-    // Within the same layout (a new song, a new battery level) changes show right away.
-    val display = if (content.layoutKey() == shown.layoutKey()) content else shown
+    val display = content
+    val leaving = leavingContent.takeIf { !leavingGone }
 
     var pressed by remember { mutableStateOf(false) }
+    // Pressing squeezes it a little; letting go brings it straight back, without bouncing.
     val squeeze by animateFloatAsState(
-        if (pressed) 0.95f else 1f,
-        if (reduceMotion) snap() else spring(dampingRatio = 0.4f, stiffness = 900f),
+        if (pressed) 0.96f else 1f,
+        if (reduceMotion) snap() else tween(if (pressed) 90 else 140, easing = FastOutSlowInEasing),
         label = "squeeze",
     )
+    // The latest callbacks, so the touch handling doesn't restart (and drop a tap) each time the island updates.
+    val tap by rememberUpdatedState(onTap)
+    val longPress by rememberUpdatedState(onLongPress)
+    val swipeDown by rememberUpdatedState(onSwipeDown)
+    val swipeUp by rememberUpdatedState(onSwipeUp)
+    val motionScope = rememberCoroutineScope()
+    val islandSize = remember { IslandSize() }
+    val anchor = when (layout.edge) {
+        IslandEdge.Top -> Alignment.TopCenter
+        IslandEdge.Bottom -> Alignment.BottomCenter
+        IslandEdge.Left -> Alignment.CenterStart
+        IslandEdge.Right -> Alignment.CenterEnd
+    }
 
     val showBubble = !sideways && alarm != null && (display == IslandContent.Idle || display is IslandContent.Music && !display.open)
     val card = display.isCard()
     val round = config.cornerPercent.coerceIn(0, 100) / 100f
-    val shape: Shape = if (card) RoundedCornerShape((28 * round).dp) else RoundedCornerShape(percent = (50 * round).roundToInt())
+    // The corners move with the size: a pill's are half its thickness, a card's 28 dp.
+    val corner by animateDpAsState(
+        if (card) 28.dp * round else h * round / 2,
+        if (reduceMotion) snap() else tween(IslandMotion.RESIZE_MS, easing = if (card) IslandMotion.grow else IslandMotion.shrink),
+        label = "corner",
+    )
+    val shape: Shape = RoundedCornerShape(corner)
     val bubbleShape = RoundedCornerShape(percent = (50 * round).roundToInt())
-    // Under the status bar's own icons, a card's text starts below them.
-    val gap = if (card && layout.edge == IslandEdge.Top) layout.cardTopGapDp.dp else 0.dp
     val holder = remember { PanelHolder() }
     if (panel != null) holder.panel = panel
 
@@ -332,6 +367,7 @@ fun IslandView(
             if (showBubble) Spacer(Modifier.width(h + 6.dp))
             Box(
                 Modifier
+                    .islandRoom(islandSize, anchor)
                     .graphicsLayer {
                         scaleX = squeeze
                         scaleY = squeeze
@@ -341,7 +377,7 @@ fun IslandView(
                     .clip(shape)
                     .background(bg)
                     .then(if (config.outline) Modifier.border(1.5.dp, line.copy(alpha = 0.9f), shape) else Modifier)
-                    .pointerInput(onTap, onSwipeDown, onSwipeUp, onLongPress) {
+                    .pointerInput(Unit) {
                         val swipe = 20.dp.toPx()
                         val holdFor = viewConfiguration.longPressTimeoutMillis
                         awaitEachGesture {
@@ -352,60 +388,75 @@ fun IslandView(
                             var held = false
                             var handledInside = false
                             var last = down.uptimeMillis
-                            while (true) {
-                                // Still and pressed long enough: a long press.
-                                val waiting = !held && !moved && !swiped
-                                val event = if (waiting) {
-                                    withTimeoutOrNull((holdFor - (last - down.uptimeMillis)).coerceAtLeast(1)) { awaitPointerEvent() }
-                                } else awaitPointerEvent()
-                                if (event == null) {
-                                    held = true
-                                    onLongPress()
-                                    continue
+                            try {
+                                while (true) {
+                                    // Still and pressed long enough: a long press.
+                                    val waiting = !held && !moved && !swiped
+                                    val event = if (waiting) {
+                                        withTimeoutOrNull((holdFor - (last - down.uptimeMillis)).coerceAtLeast(1)) { awaitPointerEvent() }
+                                    } else awaitPointerEvent()
+                                    if (event == null) {
+                                        held = true
+                                        longPress()
+                                        continue
+                                    }
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    last = change.uptimeMillis
+                                    val delta: Offset = change.position - down.position
+                                    // A swipe down opens the drop-down, unless something inside (the lyrics) is scrolling.
+                                    if (!swiped && !change.isConsumed && delta.y > swipe && abs(delta.y) > abs(delta.x)) {
+                                        swiped = true
+                                        change.consume()
+                                        swipeDown()
+                                    }
+                                    // A swipe up folds an open card back to the pill.
+                                    if (!swiped && !change.isConsumed && delta.y < -swipe && abs(delta.y) > abs(delta.x)) {
+                                        swiped = true
+                                        change.consume()
+                                        swipeUp()
+                                    }
+                                    if (delta.getDistance() > viewConfiguration.touchSlop) moved = true
+                                    if (!change.pressed) {
+                                        handledInside = change.isConsumed && !swiped
+                                        break
+                                    }
                                 }
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                last = change.uptimeMillis
-                                val delta: Offset = change.position - down.position
-                                // A swipe down opens the drop-down, unless something inside (the lyrics) is scrolling.
-                                if (!swiped && !change.isConsumed && delta.y > swipe && abs(delta.y) > abs(delta.x)) {
-                                    swiped = true
-                                    change.consume()
-                                    onSwipeDown()
-                                }
-                                // A swipe up folds an open card back to the pill.
-                                if (!swiped && !change.isConsumed && delta.y < -swipe && abs(delta.y) > abs(delta.x)) {
-                                    swiped = true
-                                    change.consume()
-                                    onSwipeUp()
-                                }
-                                if (delta.getDistance() > viewConfiguration.touchSlop) moved = true
-                                if (!change.pressed) {
-                                    handledInside = change.isConsumed && !swiped
-                                    break
-                                }
+                            } finally {
+                                pressed = false
                             }
-                            pressed = false
-                            if (!swiped && !moved && !held && !handledInside) onTap()
+                            if (!swiped && !moved && !held && !handledInside) tap()
                         }
                     }
                     .testTag("islandBody")
-                    .animateContentSize(if (reduceMotion) snap() else spring<IntSize>(dampingRatio = 0.6f, stiffness = 900f))
-                    .onGloballyPositioned { touch.set("island", it.boundsInWindow()) },
+                    // Only the island's visible shape takes taps; the rest of its window lets them through.
+                    .onGloballyPositioned { touch.set("island", it.boundsInWindow()) }
+                    .islandShape(islandSize, motionScope, instant = reduceMotion, anchor = anchor),
             ) {
-                Column(Modifier.graphicsLayer { alpha = contentAlpha.value }) {
-                    if (gap > 0.dp) Spacer(Modifier.height(gap))
-                    when (display) {
-                        // Turned sideways, the resting pill stands upright along the edge, over the camera.
-                        IslandContent.Idle -> Spacer(Modifier.testTag("restingPill").size(if (sideways) h else w, if (sideways) w else h))
-                        is IslandContent.Charging ->
-                            if (display.expanded) ChargingCard(display, accent, fg, text) else ChargingContent(display.percent, w, h, accent, text, reduceMotion)
-                        is IslandContent.Notification -> NotificationContent(display, fg, text, reduceMotion)
-                        is IslandContent.Music ->
-                            if (display.open) MusicCard(display, accent, fg, text, h, reduceMotion) else MusicPill(display, w, h, accent, reduceMotion)
-                        is IslandContent.Call ->
-                            if (display.incoming || display.expanded) CallCard(display, fg, text) else CallPill(display, w, h, fg, text)
-                        is IslandContent.Timer -> if (display.expanded) TimerCard(display, accent, fg, text) else TimerPill(display, w, h, accent, text)
-                        is IslandContent.Alarm -> AlarmCard(display, accent, fg, text)
+                val contents: @Composable (IslandContent) -> Unit = { c ->
+                    val cardGap = if (c.isCard() && layout.edge == IslandEdge.Top) layout.cardTopGapDp.dp else 0.dp
+                    Column {
+                        if (cardGap > 0.dp) Spacer(Modifier.height(cardGap))
+                        when (c) {
+                            // Turned sideways, the resting pill stands upright along the edge, over the camera.
+                            IslandContent.Idle -> Spacer(Modifier.testTag("restingPill").size(if (sideways) h else w, if (sideways) w else h))
+                            is IslandContent.Charging ->
+                                if (c.expanded) ChargingCard(c, accent, fg, text) else ChargingContent(c.percent, w, h, accent, text, reduceMotion)
+                            is IslandContent.Notification -> NotificationContent(c, fg, text, reduceMotion)
+                            is IslandContent.Music ->
+                                if (c.open) MusicCard(c, accent, fg, text, h, reduceMotion) else MusicPill(c, w, h, accent, reduceMotion)
+                            is IslandContent.Call ->
+                                if (c.incoming || c.expanded) CallCard(c, fg, text) else CallPill(c, w, h, fg, text)
+                            is IslandContent.Timer -> if (c.expanded) TimerCard(c, accent, fg, text) else TimerPill(c, w, h, accent, text)
+                            is IslandContent.Alarm -> AlarmCard(c, accent, fg, text)
+                        }
+                    }
+                }
+                Box(contentAlignment = anchor) {
+                    // The new contents set the island's size from the first frame.
+                    Box(Modifier.graphicsLayer { alpha = contentAlpha.value }) { contents(display) }
+                    // The old contents, fading out on top without taking any room.
+                    leaving?.let { old ->
+                        Box(Modifier.withoutRoom(anchor).graphicsLayer { alpha = leavingAlpha.value }) { contents(old) }
                     }
                 }
             }
@@ -421,18 +472,35 @@ fun IslandView(
         }
     }
     // The quick actions drop-down unfolds away from the edge the island is on.
+    // The drop-down takes its full room at once (so the window is resized once), and unfolds into it
+    // away from the camera in one smooth motion; it folds back the same way.
     val dropDown: @Composable () -> Unit = {
-        AnimatedVisibility(
-            visible = panel != null,
-            enter = if (reduceMotion) EnterTransition.None else
-                expandVertically(spring(dampingRatio = 0.8f, stiffness = 600f), expandFrom = Alignment.Top) +
-                    scaleIn(tween(260), initialScale = 0.92f, transformOrigin = TransformOrigin(0.5f, 0f)) +
-                    fadeIn(tween(180)),
-            exit = if (reduceMotion) ExitTransition.None else
-                shrinkVertically(tween(200), shrinkTowards = Alignment.Top) + fadeOut(tween(140)),
-        ) {
+        AnimatedVisibility(visible = panel != null, enter = EnterTransition.None, exit = ExitTransition.None) {
+            val unfold by transition.animateFloat(
+                transitionSpec = {
+                    if (reduceMotion) snap()
+                    else tween(IslandMotion.PANEL_MS, easing = if (targetState == EnterExitState.Visible) IslandMotion.grow else IslandMotion.shrink)
+                },
+                label = "dropDown",
+            ) { state -> if (state == EnterExitState.Visible) 1f else 0f }
             DisposableEffect(touch) { onDispose { touch.set("panel", null) } }
-            Box(Modifier.padding(8.dp).onGloballyPositioned { touch.set("panel", it.boundsInWindow()) }) { holder.panel?.invoke() }
+            Box(
+                Modifier
+                    .padding(8.dp)
+                    .onGloballyPositioned { touch.set("panel", it.boundsInWindow()) }
+                    .graphicsLayer { alpha = (unfold * 2f).coerceAtMost(1f) }
+                    .drawWithContent {
+                        val w = size.width
+                        val h = size.height
+                        when (layout.edge) {
+                            IslandEdge.Top -> clipRect(bottom = h * unfold) { this@drawWithContent.drawContent() }
+                            IslandEdge.Bottom -> clipRect(top = h * (1f - unfold)) { this@drawWithContent.drawContent() }
+                            IslandEdge.Left -> clipRect(right = w * unfold) { this@drawWithContent.drawContent() }
+                            IslandEdge.Right -> clipRect(left = w * (1f - unfold)) { this@drawWithContent.drawContent() }
+                        }
+                    }
+                    .testTag("islandDropDown"),
+            ) { holder.panel?.invoke() }
         }
     }
     val room = Modifier.padding(glowRoom(config))
@@ -655,20 +723,61 @@ private fun IslandContent.Music.songKey() = "$title\u0000$artist"
 /** The resting pill while music plays: the cover fills it edge to edge, darkened so the bars stay visible. */
 @Composable
 private fun MusicPill(m: IslandContent.Music, w: Dp, h: Dp, accent: Color, reduceMotion: Boolean) {
-    Box(Modifier.width(w + 120.dp).height(h).testTag("musicPill")) {
+    // The cover as a small record on the left, the moving bars on the right, the camera in between.
+    val disc = (h - 6.dp).coerceAtLeast(14.dp)
+    Row(
+        Modifier.width(w + 120.dp).height(h).padding(start = 3.dp, end = 12.dp).testTag("musicPill"),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SpinningCover(m, disc, accent, reduceMotion)
+        Spacer(Modifier.weight(1f))
+        MusicBars(accent, m.playing, h * 0.62f, reduceMotion)
+    }
+}
+
+/** How long the cover takes to turn once while music plays, like a record. */
+internal const val RECORD_TURN_MS = 8_000
+
+/**
+ * The cover in a circle that turns slowly while the song plays (once every [RECORD_TURN_MS]) and
+ * stops where it is when it's paused. A new song slides in.
+ */
+@Composable
+private fun SpinningCover(m: IslandContent.Music, size: Dp, accent: Color, reduceMotion: Boolean) {
+    val angle = remember { Animatable(0f) }
+    LaunchedEffect(m.playing, reduceMotion) {
+        if (!m.playing || reduceMotion) return@LaunchedEffect
+        val turn: suspend () -> Unit = {
+            while (true) {
+                val from = angle.value % 360f
+                angle.snapTo(from)
+                angle.animateTo(from + 360f, tween(RECORD_TURN_MS, easing = LinearEasing))
+            }
+        }
+        // It turns for as long as the song plays: declared as a never-ending animation, like the bars.
+        val policy = coroutineContext[InfiniteAnimationPolicy]
+        if (policy != null) policy.onInfiniteOperation { turn() } else turn()
+    }
+    Box(
+        Modifier
+            .size(size)
+            .graphicsLayer { rotationZ = angle.value }
+            .clip(CircleShape)
+            .testTag("musicCover"),
+        contentAlignment = Alignment.Center,
+    ) {
         AnimatedContent(m, contentKey = { it.songKey() }, transitionSpec = { artSlide(reduceMotion) }, label = "pillArt", modifier = Modifier.fillMaxSize()) { song ->
             val art = song.art
             if (art != null) {
                 Image(art, contentDescription = "Cover of ${song.title}", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             } else {
-                Box(Modifier.fillMaxSize().background(accent.copy(alpha = 0.35f)))
+                Box(Modifier.fillMaxSize().background(accent.copy(alpha = 0.45f)), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.MusicNote, contentDescription = null, tint = Color.White, modifier = Modifier.fillMaxSize(0.6f))
+                }
             }
         }
-        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.3f)))
-        Row(Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Spacer(Modifier.weight(1f))
-            MusicBars(accent, m.playing, h * 0.62f, reduceMotion)
-        }
+        // The hole in the middle of a record.
+        Box(Modifier.size(size * 0.16f).clip(CircleShape).background(Color.Black.copy(alpha = 0.75f)))
     }
 }
 
@@ -858,17 +967,24 @@ private fun RoundPicture(picture: ImageBitmap?, fallback: ImageVector, size: Dp,
 /** Four bars bouncing at different speeds while music plays; still when paused. */
 @Composable
 private fun MusicBars(color: Color, playing: Boolean, height: Dp, reduceMotion: Boolean) {
-    val transition = rememberInfiniteTransition(label = "bars")
-    Row(Modifier.height(height), horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
-        listOf(380, 300, 340, 320).forEachIndexed { i, period ->
-            val level by transition.animateFloat(
-                initialValue = 0.45f,
-                targetValue = 1f,
-                animationSpec = infiniteRepeatable(tween(period), RepeatMode.Reverse),
-                label = "bar$i",
-            )
-            val f = if (playing && !reduceMotion) level else listOf(0.45f, 0.75f, 0.6f, 0.4f)[i]
-            Box(Modifier.width(4.dp).fillMaxHeight(f).clip(RoundedCornerShape(2.dp)).background(color))
+    Row(Modifier.height(height).testTag("musicBars"), horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (playing && !reduceMotion) {
+            // Only while playing: when paused nothing on the island keeps moving (or keeps the phone busy).
+            val transition = rememberInfiniteTransition(label = "bars")
+            listOf(380, 300, 340, 320).forEachIndexed { i, period ->
+                val level by transition.animateFloat(
+                    initialValue = 0.45f,
+                    targetValue = 1f,
+                    animationSpec = infiniteRepeatable(tween(period), RepeatMode.Reverse),
+                    label = "bar$i",
+                )
+                Box(Modifier.width(4.dp).fillMaxHeight(level).clip(RoundedCornerShape(2.dp)).background(color))
+            }
+        } else {
+            STILL_BARS.forEach { f -> Box(Modifier.width(4.dp).fillMaxHeight(f).clip(RoundedCornerShape(2.dp)).background(color)) }
         }
     }
 }
+
+/** The bars' heights while the music is paused. */
+private val STILL_BARS = listOf(0.45f, 0.75f, 0.6f, 0.4f)
